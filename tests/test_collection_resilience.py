@@ -129,3 +129,13 @@ def test_collection_skips_archive_when_disabled(tmp_path, monkeypatch):
     assert images == 0
     assert failures == []
     db.close()
+
+
+def test_image_auto_use_requires_exact_target_day(cli_date=None):
+    from twentyyears.cli import _image_date_matches_target
+
+    assert _image_date_matches_target("2006-12-04 15:30:00", "2006-12-04")
+    assert _image_date_matches_target("2006:12:04 15:30:00", "2006-12-04")
+    assert not _image_date_matches_target("2006-12-05 15:30:00", "2006-12-04")
+    assert not _image_date_matches_target("2006-12-04", "2006-12-05")
+    assert not _image_date_matches_target("", "2006-12-04")
