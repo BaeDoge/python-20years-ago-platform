@@ -1,4 +1,7 @@
-from twentyyears.network import image_timeout, source_timeout
+import truststore
+
+from twentyyears.network import enable_system_cert_store, image_timeout, source_timeout
+from twentyyears.sources.commons import assess_license
 
 
 def test_source_timeout_uses_environment(monkeypatch):
@@ -22,3 +25,26 @@ def test_invalid_timeouts_fall_back_to_safe_defaults(monkeypatch):
 
     assert source_timeout() == (10, 30)
     assert image_timeout() == (10, 60)
+
+
+def test_system_certificate_store_is_enabled_by_default(monkeypatch):
+    monkeypatch.delenv("TWENTY_YEARS_USE_SYSTEM_CERT_STORE", raising=False)
+    calls = []
+    monkeypatch.setattr(truststore, "inject_into_ssl", lambda: calls.append(True))
+
+    assert enable_system_cert_store() is True
+    assert calls == [True]
+
+
+def test_system_certificate_store_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("TWENTY_YEARS_USE_SYSTEM_CERT_STORE", "false")
+    calls = []
+    monkeypatch.setattr(truststore, "inject_into_ssl", lambda: calls.append(True))
+
+    assert enable_system_cert_store() is False
+    assert calls == []
+
+
+def test_commons_accepts_cc_by_and_cc_by_sa():
+    assert assess_license("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/")[0]
+    assert assess_license("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")[0]
