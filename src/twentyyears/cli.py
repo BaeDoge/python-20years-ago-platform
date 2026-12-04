@@ -33,17 +33,42 @@ def _db() -> tuple[Database, object]:
 
 def cmd_check_llm(args: argparse.Namespace) -> None:
     settings = get_settings()
-    for profile, label in [("writer", "작성 API"), ("review", "로컬 검수 API")]:
+    all_ok = True
+    for profile, label in [("writer", "작성 모델"), ("review", "검수 모델")]:
         client = LLMClient(settings, profile=profile)
-        print(f"[{label}] endpoint={client.base_url} configured_model={client.model}")
+        print(f"\n[{label}] endpoint={client.base_url} model={client.model}")
         try:
             models = client.list_models()
-            print("  사용 가능한 모델: " + (", ".join(models) if models else "목록이 비어 있습니다"))
-            if client.model not in models and models:
-                print("  안내: .env의 모델명을 위 목록의 ID와 비교하세요. 일부 llama-server는 model 값을 무시할 수 있습니다.")
+            print(f"  모델 목록 조회 성공 ({len(models)}개)")
+            if models and client.model not in models:
+                print("  참고: 설정한 ID가 목록에 없습니다. OmniRoute Combo ID와 철자를 확인하세요.")
         except Exception as exc:
-            print(f"  연결 실패: {exc}")
-
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            if status_code == 401:
+                print("  /v1/models 목록은 401입니다. 모델 목록과 실제 추론 API의 인증 정책은 다를 수 있어 별도로 확인합니다.")
+            else:
+                print(f"  모델 목록 조회 실패: {exc}")
+        try:
+            payload = client.probe_chat()
+            answer = payload.get("choices", [{}])[0].get("message", {}).get("content", "")
+            print(f"  실제 추론 요청 성공: {str(answer)[:80] or '(응답 본문 없음)'}")
+        except Exception as exc:
+            all_ok = False
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            if status_code == 401:
+                if not client.api_key:
+                    print("  연결 실패: API Key가 비어 있습니다. .env의 OMNIROUTE_API_KEY를 설정하세요.")
+                else:
+                    print("  연결 실패: API Key가 거부되었습니다. Dashboard > API Keys에서 활성 키인지, 현재 포트의 OmniRoute 인스턴스 키인지 확인하세요.")
+            elif status_code in {400, 404}:
+                print(f"  인증은 통과했지만 모델 또는 요청 오류입니다: {exc}")
+                print("  .env의 모델 값이 OmniRoute에 등록된 Combo ID와 정확히 같은지 확인하세요.")
+            else:
+                print(f"  실제 추론 요청 실패: {exc}")
+    if all_ok:
+        print("\n작성 및 검수 모델의 실제 추론 연결이 확인되었습니다.")
+    else:
+        print("\n일부 모델의 실제 추론 연결을 확인하지 못했습니다.")
 
 def cmd_target_date(args: argparse.Namespace) -> None:
     print(default_target_date())
