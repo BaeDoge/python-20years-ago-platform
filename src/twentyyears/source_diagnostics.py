@@ -8,18 +8,19 @@ from typing import Any
 import requests
 
 from .config import get_settings
-from .network import image_timeout, source_timeout
+from .network import image_timeout, source_timeout, ssl_verify
 
 ARCHIVE_URL = "https://archive.org/advancedsearch.php"
 COMMONS_URL = "https://commons.wikimedia.org/w/api.php"
 
 
-def _probe(url: str, params: dict[str, Any], user_agent: str) -> int:
+def _probe(url: str, params: dict[str, Any], user_agent: str, verify: bool) -> int:
     response = requests.get(
         url,
         params=params,
         headers={"User-Agent": user_agent},
         timeout=(5, 8),
+        verify=verify,
     )
     response.raise_for_status()
     response.json()
@@ -29,8 +30,8 @@ def _probe(url: str, params: dict[str, Any], user_agent: str) -> int:
 def _failure_hint(exc: Exception) -> str:
     if isinstance(exc, requests.exceptions.SSLError):
         return (
-            "TLS 인증서 검증 실패입니다. Windows 인증서 저장소에 사내 루트 CA가 설치되어 있는지 확인하세요. "
-            "설치되어 있지 않다면 IT 부서가 제공한 PEM 인증서 번들을 REQUESTS_CA_BUNDLE에 지정해야 합니다."
+            "TLS 인증서 검증 실패입니다. SOURCE_SSL_VERIFY=false를 선택하거나 "
+            "Windows 인증서 저장소/IT 제공 CA 번들을 확인하세요."
         )
     if isinstance(exc, requests.exceptions.ProxyError):
         return (
@@ -40,7 +41,8 @@ def _failure_hint(exc: Exception) -> str:
     if isinstance(exc, requests.exceptions.ConnectTimeout):
         return (
             "서버와 TCP 연결이 성립하지 않았습니다. 프록시 설정(HTTPS_PROXY), 방화벽의 외부망 허용 목록, "
-            "현재 네트워크의 archive.org 접근 정책을 확인하세요. 읽기 타임아웃을 늘려도 연결 차단은 해결되지 않습니다."
+            "현재 네트워크의 해당 도메인 접근 정책을 확인하세요. SOURCE_SSL_VERIFY=false로는 "
+            "TCP 연결 차단을 해결할 수 없습니다."
         )
     if isinstance(exc, requests.exceptions.ReadTimeout):
         return (
@@ -54,20 +56,25 @@ def run_source_diagnostics() -> bool:
     """Check public metadata endpoints without writing anything to the database."""
     settings = get_settings()
     ca_bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
-    proxy_enabled = bool(os.getenv("HTTPS_PROXY") or os.getenv("https_proxy") or os.getenv("HTTP_PROXY") or os.getenv("http_proxy"))
+    proxy_enabled = bool(
+        os.getenv("HTTPS_PROXY") or os.getenv("https_proxy")
+        or os.getenv("HTTP_PROXY") or os.getenv("http_proxy")
+    )
     system_store = os.getenv("TWENTY_YEARS_USE_SYSTEM_CERT_STORE", "true").strip().lower() not in {
         "0", "false", "no", "off"
     }
+    verify_enabled = ssl_verify()
 
     print("외부 자료 소스 연결 진단")
     print(f"- 시스템 인증서 저장소: {'사용' if system_store else '사용 안 함'}")
+    print(f"- TLS 서버 인증서 검증: {'사용' if verify_enabled else '사용 안 함 (주의: HTTPS 가로채기 가능)'}")
     print(f"- CA 번들: {ca_bundle if ca_bundle else '별도 지정 없음'}")
     if ca_bundle and not Path(ca_bundle).expanduser().is_file():
         print("  경고: 지정한 CA 번들 파일 경로가 존재하지 않습니다.")
     print(f"- HTTPS 프록시 환경변수: {'설정됨' if proxy_enabled else '설정되지 않음'}")
     print(f"- 자동 수집 타임아웃: 연결 {source_timeout()[0]}초 / 응답 {source_timeout()[1]}초")
     print(f"- 이미지 다운로드 타임아웃: 연결 {image_timeout()[0]}초 / 응답 {image_timeout()[1]}초")
-    print("- API 호출은 결과를 저장하지 않는 연결 테스트이며, 인증서 검증을 비활성화하지 않습니다.")
+    print("- API 호출은 결과를 저장하지 않는 연결 테스트입니다.")
 
     checks = {
         "Internet Archive": (
@@ -82,7 +89,7 @@ def run_source_diagnostics() -> bool:
     results: dict[str, tuple[bool, str]] = {}
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = {
-            executor.submit(_probe, url, params, settings.commons_user_agent): name
+            executor.submit(_probe, url, params, settings.commons_user_agent, verify_enabled): name
             for name, (url, params) in checks.items()
         }
         for future in as_completed(futures):
@@ -99,15 +106,16 @@ def run_source_diagnostics() -> bool:
         if not ok:
             exc_text = detail.lower()
             if "ssl" in exc_text or "certificate" in exc_text:
-                print(f"  조치: {_failure_hint(requests.exceptions.SSLError(detail))}")
+                exc = requests.exceptions.SSLError(detail)
             elif "connecttimeout" in exc_text:
-                print(f"  조치: {_failure_hint(requests.exceptions.ConnectTimeout(detail))}")
+                exc = requests.exceptions.ConnectTimeout(detail)
             elif "readtimeout" in exc_text:
-                print(f"  조치: {_failure_hint(requests.exceptions.ReadTimeout(detail))}")
+                exc = requests.exceptions.ReadTimeout(detail)
             elif "proxy" in exc_text:
-                print(f"  조치: {_failure_hint(requests.exceptions.ProxyError(detail))}")
+                exc = requests.exceptions.ProxyError(detail)
             else:
-                print("  조치: " + _failure_hint(RuntimeError(detail)))
+                exc = RuntimeError(detail)
+            print(f"  조치: {_failure_hint(exc)}")
 
     success_count = sum(1 for ok, _ in results.values() if ok)
     print(f"진단 결과: {success_count}/2개 외부 소스 연결 성공")
