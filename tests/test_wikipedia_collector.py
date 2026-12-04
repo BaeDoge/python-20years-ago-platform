@@ -111,7 +111,7 @@ def test_search_uses_api_page_content_and_ignores_missing_pages(monkeypatch):
                         {
                             "title": "December 4",
                             "revisions": [
-                                {"slots": {"main": {"content": "== Events ==\n* 2006 – Sample event."}}}
+                                {"slots": {"main": {"content": "== Events ==\n* 2006 – A significant historical event happened in South Korea."}}}
                             ],
                         },
                         {"title": "Missing page", "missing": True},
