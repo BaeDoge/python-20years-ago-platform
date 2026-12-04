@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 
@@ -32,9 +34,39 @@ def assess_license(short_name: str, license_url: str) -> tuple[bool, str]:
         return False, "GFDL은 초기 기본 허용 목록에서 제외"
     if any(x in text for x in ["public domain", "cc0", "creativecommons.org/publicdomain/zero"]):
         return True, "퍼블릭 도메인 또는 CC0 후보(원본 조건 확인 필요)"
-    if re.search(r"cc by(?:-sa)?(?:\s|[-/]?\d|$)", short_name.lower()) or "creativecommons.org/licenses/by/" in text or "creativecommons.org/licenses/by-sa/" in text:
+    if re.search(r"cc by(?:-sa)?(?:\\s|[-/]?\\d|$)", short_name.lower()) or "creativecommons.org/licenses/by/" in text or "creativecommons.org/licenses/by-sa/" in text:
         return True, "CC BY/CC BY-SA 후보(저작자 표시 및 라이선스 조건 준수 필요)"
     return False, "초기 자동 허용 라이선스 목록에 없음"
+
+
+def _clean_download_url(url: str) -> str:
+    parts = urlsplit(url)
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+             if not key.lower().startswith("utm_")]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+def _download_candidates(asset: dict[str, Any]) -> list[str]:
+    raw: dict[str, Any] = {}
+    try:
+        value = asset.get("raw_json")
+        raw = json.loads(value) if isinstance(value, str) else (value or {})
+    except (TypeError, ValueError):
+        raw = {}
+
+    candidates = [
+        asset.get("image_url"),
+        raw.get("thumburl"),
+        raw.get("original_url"),
+    ]
+    urls: list[str] = []
+    for value in candidates:
+        if not isinstance(value, str) or not value.startswith("https://"):
+            continue
+        cleaned = _clean_download_url(value)
+        if cleaned not in urls:
+            urls.append(cleaned)
+    return urls
 
 
 class CommonsCollector:
@@ -43,7 +75,7 @@ class CommonsCollector:
         self.session.headers.update({"User-Agent": user_agent})
         self.session.verify = ssl_verify()
 
-    def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+    def search(self, query: str, limit: int = 20, category: str = "unknown") -> list[dict[str, Any]]:
         params = {
             "action": "query",
             "generator": "search",
@@ -94,6 +126,7 @@ class CommonsCollector:
                 "title": title or "Untitled Commons image",
                 "description": description[:800],
                 "source_name": "WIKIMEDIA_COMMONS",
+                "category": category,
                 "source_page_url": source_page_url,
                 "image_url": image_url,
                 "local_path": None,
@@ -108,37 +141,80 @@ class CommonsCollector:
                 "image_taken_at": image_taken_at,
                 "image_date_status": "UNVERIFIED",
                 "downloaded_at": None,
-                "raw_json": json_text({"title": page.get("title"), "original_url": original_url, "extmetadata": ext}),
+                "raw_json": json_text({
+                    "title": page.get("title"),
+                    "query": query,
+                    "category": category,
+                    "thumburl": info.get("thumburl"),
+                    "original_url": original_url,
+                    "extmetadata": ext,
+                }),
             })
         return results
 
     def download(self, asset: dict[str, Any], destination_dir: Path) -> Path:
         if not asset.get("license_allowed"):
             raise ValueError("라이선스 메타데이터가 자동 허용 대상으로 확인되지 않아 다운로드하지 않습니다.")
+
+        urls = _download_candidates(asset)
+        if not urls:
+            raise ValueError("다운로드할 HTTPS 이미지 URL이 없습니다.")
+
         destination_dir.mkdir(parents=True, exist_ok=True)
-        response = self.session.get(asset["image_url"], timeout=image_timeout(), stream=True)
-        response.raise_for_status()
-        content_type = response.headers.get("Content-Type", "").lower()
-        if not content_type.startswith("image/"):
-            raise ValueError(f"이미지 응답이 아닙니다: {content_type}")
-        suffix = ".jpg"
-        if "png" in content_type:
-            suffix = ".png"
-        elif "webp" in content_type:
-            suffix = ".webp"
-        elif "gif" in content_type:
-            suffix = ".gif"
-        digest = hashlib.sha256(asset["image_url"].encode("utf-8")).hexdigest()[:16]
-        path = destination_dir / f"commons_{asset['id']}_{digest}{suffix}"
-        total = 0
-        with path.open("wb") as fp:
-            for chunk in response.iter_content(1024 * 128):
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if total > 25 * 1024 * 1024:
-                    fp.close()
-                    path.unlink(missing_ok=True)
-                    raise ValueError("이미지 파일이 25MB 제한을 초과했습니다.")
-                fp.write(chunk)
-        return path
+        referer = str(asset.get("source_page_url") or "https://commons.wikimedia.org/")
+        last_error: Exception | None = None
+
+        for url in urls:
+            response = None
+            try:
+                response = self.session.get(
+                    url,
+                    headers={"Referer": referer},
+                    timeout=image_timeout(),
+                    stream=True,
+                )
+                response.raise_for_status()
+                content_type = response.headers.get("Content-Type", "").lower()
+                if not content_type.startswith("image/"):
+                    raise ValueError(f"이미지 응답이 아닙니다: {content_type}")
+
+                suffix = ".jpg"
+                if "png" in content_type:
+                    suffix = ".png"
+                elif "webp" in content_type:
+                    suffix = ".webp"
+                elif "gif" in content_type:
+                    suffix = ".gif"
+
+                digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+                asset_id = asset.get("id", "new")
+                path = destination_dir / f"commons_{asset_id}_{digest}{suffix}"
+                temporary_path = path.with_suffix(path.suffix + ".part")
+                total = 0
+                try:
+                    with temporary_path.open("wb") as fp:
+                        for chunk in response.iter_content(1024 * 128):
+                            if not chunk:
+                                continue
+                            total += len(chunk)
+                            if total > 25 * 1024 * 1024:
+                                raise ValueError("이미지 파일이 25MB 제한을 초과했습니다.")
+                            fp.write(chunk)
+                    temporary_path.replace(path)
+                except Exception:
+                    temporary_path.unlink(missing_ok=True)
+                    raise
+                return path
+            except requests.HTTPError as exc:
+                last_error = exc
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if status not in {403, 404, 429}:
+                    raise
+            finally:
+                if response is not None:
+                    response.close()
+
+        raise RuntimeError(
+            f"Commons 이미지 URL {len(urls)}개가 모두 다운로드를 거부했습니다. "
+            f"Referer를 포함해 썸네일/원본 URL을 재시도했지만 마지막 오류는 {last_error}"
+        ) from last_error
