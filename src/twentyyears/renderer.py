@@ -128,6 +128,9 @@ def render_slide(settings: Settings, draft: dict[str, Any], slide: dict[str, Any
         canvas.paste(image, (82, y))
         y += 440
         caption = slide.get("image_caption") or (asset.get("title") if asset else "")
+        if asset and asset.get("image_date_status") != "VERIFIED_TARGET_DATE":
+            note = "자료 이미지 · 촬영일 미확인"
+            caption = f"{caption} | {note}" if caption else note
         if caption:
             draw.text((84, y - 18), str(caption)[:100], font=small_font, fill=MUTED)
             y += 28
