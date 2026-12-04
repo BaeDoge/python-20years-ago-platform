@@ -52,7 +52,9 @@ REVIEW_LLM_MODEL=검수에_사용할_Combo_ID
 
 ### 외부 네트워크 설정
 
-기본값은 `SOURCE_SSL_VERIFY=true`이며, Python의 인증서 검증은 Windows/OS 시스템 인증서 저장소를 사용하는 `truststore`를 적용합니다. 사내 보안 장비의 루트 인증서가 Windows 인증서 저장소에 설치되어 있으면 Python에서도 해당 인증서를 신뢰할 수 있습니다. IT에서 제공한 PEM CA 번들은 `REQUESTS_CA_BUNDLE`로 지정할 수 있습니다.\n\n회사 PC처럼 사내 SSL 검사 인증서 때문에 연결이 계속 실패하는 환경에서는 `.env`의 `SOURCE_SSL_VERIFY=false`로 인증서 검증을 명시적으로 끌 수 있습니다. 이 값은 Internet Archive, Wikimedia Commons 및 Commons 이미지 다운로드 요청에 모두 적용됩니다. **이 설정은 서버 인증서와 호스트 이름 확인을 생략하므로 HTTPS 트래픽을 사내 프록시 등이 가로채더라도 탐지하지 못할 수 있습니다. 신뢰하는 회사 네트워크에서 꼭 필요한 경우에만 사용하고, 기본값은 `true`로 유지하세요.**
+기본값은 `SOURCE_SSL_VERIFY=true`이며, Python의 인증서 검증은 Windows/OS 시스템 인증서 저장소를 사용하는 `truststore`를 적용합니다. 사내 보안 장비의 루트 인증서가 Windows 인증서 저장소에 설치되어 있으면 Python에서도 해당 인증서를 신뢰할 수 있습니다. IT에서 제공한 PEM CA 번들은 `REQUESTS_CA_BUNDLE`로 지정할 수 있습니다.
+
+회사 PC처럼 사내 SSL 검사 인증서 때문에 연결이 계속 실패하는 환경에서는 `.env`의 `SOURCE_SSL_VERIFY=false`로 인증서 검증을 명시적으로 끌 수 있습니다. 이 값은 Internet Archive, Wikimedia Commons 및 Commons 이미지 다운로드 요청에 모두 적용됩니다. **이 설정은 서버 인증서와 호스트 이름 확인을 생략하므로 HTTPS 트래픽을 사내 프록시 등이 가로채더라도 탐지하지 못할 수 있습니다. 신뢰하는 회사 네트워크에서 꼭 필요한 경우에만 사용하고, 기본값은 `true`로 유지하세요.**
 
 사내 CA가 Windows 인증서 저장소에 설치되어 있지 않고 IT 부서가 별도 PEM 인증서 번들을 제공한 경우에만 `.env`에 경로를 지정합니다.
 
@@ -69,7 +71,9 @@ HTTPS_PROXY=http://proxy.company.local:8080
 HTTP_PROXY=http://proxy.company.local:8080
 ```
 
-회사 방화벽에서 `archive.org` 연결이 차단된 경우 `.env`에서 `ENABLE_INTERNET_ARCHIVE=false`로 설정할 수 있습니다. 이 경우 메뉴 1과 메뉴 2는 Internet Archive 요청을 건너뛰고 Commons만 조회하며, 불필요한 연결 시간 초과를 반복하지 않습니다. 다시 허용된 네트워크에서 실행할 때는 `true`로 되돌리면 됩니다.\n\n외부 API 연결 시간이 부족한 경우 다음 값을 조정할 수 있습니다.
+회사 방화벽에서 `archive.org` 연결이 차단된 경우 `.env`에서 `ENABLE_INTERNET_ARCHIVE=false`로 설정할 수 있습니다. 이 경우 메뉴 1과 메뉴 2는 Internet Archive 요청을 건너뛰고 Commons만 조회하며, 불필요한 연결 시간 초과를 반복하지 않습니다. 다시 허용된 네트워크에서 실행할 때는 `true`로 되돌리면 됩니다.
+
+외부 API 연결 시간이 부족한 경우 다음 값을 조정할 수 있습니다.
 
 ```dotenv
 SOURCE_CONNECT_TIMEOUT_SECONDS=10
