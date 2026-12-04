@@ -34,7 +34,7 @@ def assess_license(short_name: str, license_url: str) -> tuple[bool, str]:
         return False, "GFDL은 초기 기본 허용 목록에서 제외"
     if any(x in text for x in ["public domain", "cc0", "creativecommons.org/publicdomain/zero"]):
         return True, "퍼블릭 도메인 또는 CC0 후보(원본 조건 확인 필요)"
-    if re.search(r"cc by(?:-sa)?(?:\\s|[-/]?\\d|$)", short_name.lower()) or "creativecommons.org/licenses/by/" in text or "creativecommons.org/licenses/by-sa/" in text:
+    if re.search(r"cc by(?:-sa)?(?:\s|[-/]?\d|$)", short_name.lower()) or "creativecommons.org/licenses/by/" in text or "creativecommons.org/licenses/by-sa/" in text:
         return True, "CC BY/CC BY-SA 후보(저작자 표시 및 라이선스 조건 준수 필요)"
     return False, "초기 자동 허용 라이선스 목록에 없음"
 
