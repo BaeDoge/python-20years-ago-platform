@@ -10,7 +10,7 @@ from .categories import CATEGORIES, normalize_category
 from .config import get_settings
 from .dates import twenty_years_before
 from .db import Database
-from .editorial import build_draft, review_draft
+from .editorial import build_draft, classify_pending_records, review_draft, revise_draft
 from .llm import LLMClient
 from .renderer import render_slide
 from .sources.commons import CommonsCollector
@@ -219,7 +219,7 @@ def cmd_download_image(args: argparse.Namespace) -> None:
     print(f"다운로드 완료: {path}")
 
 
-def cmd_draft(args: argparse.Namespace) -> None:
+def cmd_draft(args: argparse.Namespace) -> int | None:
     db, settings = _db()
     target_date = args.target_date or default_target_date()
     category = normalize_category(args.category)
@@ -233,44 +233,63 @@ def cmd_draft(args: argparse.Namespace) -> None:
     )
     if not rows:
         db.close()
-        raise SystemExit("해당 날짜/연도/카테고리에 해당하는 검증 완료(EXACT/PERIOD/YEAR_ONLY) 자료가 없습니다. 먼저 CSV를 가져오세요.")
+        print(f"[{category}] 검증 조건을 통과한 자료가 없어 원고 생성을 건너뜁니다.")
+        return None
     records = [dict(row) for row in rows]
     images = [dict(row) for row in db.rows("SELECT * FROM image_assets WHERE license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL ORDER BY id DESC LIMIT 40")]
     writer = LLMClient(settings, profile="writer")
+    reviewer = LLMClient(settings, profile="review")
     draft = build_draft(writer, target_date, category, records, images)
     if draft.get("status") != "ready":
-        print("자료가 충분하지 않아 초안을 저장하지 않았습니다.")
-        print(json.dumps(draft, ensure_ascii=False, indent=2))
+        print(f"[{category}] 자료가 충분하지 않아 초안을 저장하지 않았습니다.")
         db.close()
-        return
+        return None
 
-    review_report = None
+    review_history: list[dict[str, Any]] = []
     status = "REVIEW_REQUIRED"
-    try:
-        reviewer = LLMClient(settings, profile="review")
-        review_report = review_draft(reviewer, target_date, category, records, images, draft)
-        has_selected_images = any(slide.get("image_asset_id") is not None for slide in draft.get("slides", []))
+    last_report: dict[str, Any] | None = None
+    for round_no in range(1, 4):
+        print(f"[{category}] 독립 검수 {round_no}/3")
+        try:
+            report = review_draft(reviewer, target_date, category, records, images, draft)
+        except Exception as exc:
+            report = {
+                "verdict": "unavailable",
+                "summary": f"검수 모델 호출 실패: {exc}",
+                "findings": [{"severity": "critical", "issue": "검수 모델 응답을 확인할 수 없습니다."}],
+                "date_check": "uncertain", "source_check": "uncertain", "image_check": "uncertain",
+            }
+        report["round"] = round_no
+        review_history.append(report)
+        last_report = report
+        has_images = any(slide.get("image_asset_id") is not None for slide in draft.get("slides", []))
         checks_pass = (
-            review_report.get("date_check") == "pass"
-            and review_report.get("source_check") == "pass"
-            and (not has_selected_images or review_report.get("image_check") == "pass")
+            report.get("date_check") == "pass"
+            and report.get("source_check") == "pass"
+            and (not has_images or report.get("image_check") == "pass")
         )
-        if review_report.get("verdict") == "pass" and checks_pass:
+        if report.get("verdict") == "pass" and checks_pass:
             status = "REVIEWED"
-    except Exception as exc:
-        review_report = {
-            "verdict": "unavailable",
-            "summary": f"로컬 검수 모델에 연결하지 못했습니다: {exc}",
-            "findings": [{"severity": "warning", "issue": "사람이 검수하거나 로컬 검수 엔드포인트를 확인해야 합니다."}],
-            "date_check": "uncertain", "source_check": "uncertain", "image_check": "uncertain",
-        }
-    draft["review_report"] = review_report
+            print(f"[{category}] LLM 상호검수 통과")
+            break
+        if report.get("verdict") in {"reject", "unavailable"} or round_no == 3:
+            print(f"[{category}] 자동 수정 한도 도달 또는 거절 판정. 검수 대기 상태로 보관합니다.")
+            break
+        try:
+            print(f"[{category}] 검수 의견을 작성 모델에 전달해 자동 수정합니다.")
+            draft = revise_draft(writer, target_date, category, records, images, draft, report)
+        except Exception as exc:
+            report["revision_error"] = str(exc)
+            print(f"[{category}] 자동 수정 실패: {exc}")
+            break
+
+    draft["review_history"] = review_history
+    draft["review_report"] = last_report
     title = str(draft.get("title") or f"20년 전 오늘 - {category}")
     draft_id = db.insert_draft(target_date, category, title, draft, settings.llm_model, status=status)
     db.close()
-    print(f"원고 생성 완료: draft_id={draft_id} | status={status}")
-    print(json.dumps(draft, ensure_ascii=False, indent=2))
-
+    print(f"[{category}] 원고 저장: draft_id={draft_id} | status={status}")
+    return draft_id
 
 def cmd_export_draft(args: argparse.Namespace) -> None:
     db, settings = _db()
