@@ -34,6 +34,12 @@ def _db() -> tuple[Database, object]:
     return db, settings
 
 
+def _image_date_matches_target(value: object, target_date: str) -> bool:
+    """Require an image timestamp whose calendar date matches the card date."""
+    date_text = str(value or "").strip()[:10].replace(":", "-").replace("/", "-")
+    return date_text == target_date
+
+
 AUTO_SEARCH_TERMS = {
     "history": {
         "archive": '"South Korea" OR Seoul OR Korea OR "historical event"',
@@ -340,7 +346,7 @@ def cmd_draft(args: argparse.Namespace) -> int | None:
                ORDER BY id DESC LIMIT 40""",
             (category,),
         )
-        if str(row["image_taken_at"] or "")[:4] == target_date[:4]
+        if _image_date_matches_target(row["image_taken_at"], target_date)
     ]
     writer = LLMClient(settings, profile="writer")
     reviewer = LLMClient(settings, profile="review")
@@ -465,8 +471,6 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     categories = list(CATEGORIES) if args.category == "all" else [normalize_category(args.category)]
     print(f"자동 제작 시작: 기준일={target_date} | 분야={', '.join(categories)}")
 
-    before_images = db.rows("SELECT COALESCE(MAX(id), 0) AS max_id FROM image_assets")
-    first_new_image_id = int(before_images[0]["max_id"] or 0)
     archive_count, searched_images, collection_failures = collect_category_sources(
         db, settings, target_date, categories
     )
@@ -487,15 +491,15 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
 
     verified, held = _batch_verify_pending(db, settings, target_date, categories)
 
-    # Only consider newly collected images for the selected categories.
+    # Consider only images belonging to the selected categories.
     # Never pull unrelated images left in the database by an earlier run.
     placeholders = ",".join("?" for _ in categories)
     candidates = db.rows(
         f"""SELECT * FROM image_assets
-            WHERE id>? AND category IN ({placeholders})
+            WHERE category IN ({placeholders})
               AND license_allowed=1 AND approved_for_use=0
             ORDER BY id DESC""",
-        (first_new_image_id, *categories),
+        tuple(categories),
     )
     per_category: dict[str, int] = {}
     selected_candidates = []
@@ -512,11 +516,11 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     for image_row in selected_candidates:
         image = dict(image_row)
         image_date = str(image.get("image_taken_at") or "").strip()
-        if len(image_date) < 4 or not image_date[:4].isdigit() or image_date[:4] != target_date[:4]:
+        if not _image_date_matches_target(image_date, target_date):
             skipped_date += 1
             print(
                 f"[이미지 {image['id']}] 자동 다운로드 보류: 촬영일 메타데이터가 "
-                f"{target_date[:4]}년으로 확인되지 않음 ({image_date or '날짜 정보 없음'})"
+                f"기준일 {target_date}와 일치하지 않음 ({image_date or '날짜 정보 없음'})"
             )
             continue
         try:
@@ -526,7 +530,7 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
                    approved_for_use=1, review_note=? WHERE id=? AND license_allowed=1""",
                 (
                     str(local_path),
-                    f"허용 라이선스 및 촬영일 메타데이터 연도 {target_date[:4]} 확인 후 자동 준비. "
+                    f"허용 라이선스 및 촬영일 메타데이터 날짜 {target_date} 확인 후 자동 준비. "
                     "메타데이터만으로 실제 촬영일·사진 내용을 확정할 수 없으므로 최종 검수 필요.",
                     image["id"],
                 ),
