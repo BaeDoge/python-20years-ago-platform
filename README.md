@@ -39,17 +39,51 @@ REVIEW_LLM_MODEL=검수에_사용할_Combo_ID
 
 ## 3. 대화형 메뉴
 
-메뉴는 네 가지 기능으로 단순화했습니다.
-
 | 메뉴 | 기능 |
 |---|---|
 | 1. 자동 제작 실행 | 분야별 Internet Archive + Commons 병렬 검색, CSV 자동 가져오기, 자료 날짜 일괄 분류, 허용 라이선스 이미지 준비, 원고 생성, LLM 검수·수정 반복, 카드뉴스 PNG 생성 |
 | 2. 자료 수집 | Internet Archive와 Wikimedia Commons를 키워드로 함께 검색 |
 | 3. 최종 카드뉴스 폴더 열기 | 생성된 PNG와 출처 정보를 확인 |
 | 4. OmniRoute 모델 연결 점검 | 작성 모델과 검수 모델의 실제 추론 요청 확인 |
+| 5. 외부 자료 소스 연결 진단 | TLS 인증서, 프록시 환경변수 및 두 외부 API의 실제 HTTPS 연결 상태 확인 |
 | 0. 종료 | 프로그램 종료 |
 
 메뉴 1에서 분야를 전체 또는 하나 선택할 수 있습니다.
+
+### 외부 네트워크 설정
+
+이번 버전은 Python의 인증서 검증이 Windows/OS 시스템 인증서 저장소를 사용하도록 `truststore`를 적용합니다. 사내 보안 장비의 루트 인증서가 Windows 인증서 저장소에 정상 설치되어 있다면 Python에서도 해당 인증서를 신뢰할 수 있습니다. 인증서 검증 자체를 끄지는 않습니다.
+
+사내 CA가 Windows 인증서 저장소에 설치되어 있지 않고 IT 부서가 별도 PEM 인증서 번들을 제공한 경우에만 `.env`에 경로를 지정합니다.
+
+```dotenv
+TWENTY_YEARS_USE_SYSTEM_CERT_STORE=true
+REQUESTS_CA_BUNDLE=C:/certs/company-ca-chain.pem
+```
+
+프록시를 이용하는 네트워크라면 표준 환경변수를 설정합니다. 실제 주소와 인증 방식은 회사 IT 정책을 확인해야 합니다.
+
+```dotenv
+HTTPS_PROXY=http://proxy.company.local:8080
+HTTP_PROXY=http://proxy.company.local:8080
+```
+
+외부 API 연결 시간이 부족한 경우 다음 값을 조정할 수 있습니다.
+
+```dotenv
+SOURCE_CONNECT_TIMEOUT_SECONDS=10
+SOURCE_READ_TIMEOUT_SECONDS=30
+SOURCE_IMAGE_READ_TIMEOUT_SECONDS=60
+```
+
+메뉴 5는 두 API에 결과를 저장하지 않는 가벼운 HTTPS 요청을 보내고 실패 원인을 구분합니다.
+
+- 인증서 오류: 시스템 인증서 저장소 또는 IT가 제공한 CA 번들 확인
+- 프록시 오류: 프록시 주소 및 인증 정책 확인
+- 연결 시간 초과: 프록시, DNS, 방화벽 및 외부망 허용 목록 확인
+- 응답 시간 초과: API의 일시 장애 또는 읽기 시간 제한 확인
+
+Internet Archive의 연결 시간 초과는 인증서 설정만으로 해결되지 않을 수 있습니다. 회사 네트워크에서 해당 도메인으로의 외부 HTTPS 연결 자체가 차단되어 있다면 IT 부서의 허용 정책이 필요합니다.
 
 ### 자동 제작 세부 흐름
 
@@ -66,7 +100,7 @@ REVIEW_LLM_MODEL=검수에_사용할_Combo_ID
 
 ## 4. 자료 수집 및 CSV 입력
 
-메뉴 2에서 검색 분야와 검색어를 입력하면 Internet Archive와 Wikimedia Commons를 독립적으로 조회합니다. Internet Archive가 시간 초과되어도 Commons 검색은 계속됩니다. 검색 요청은 연결 5초, 응답 18초 제한을 사용합니다.
+메뉴 2에서 검색 분야와 검색어를 입력하면 Internet Archive와 Wikimedia Commons를 독립적으로 조회합니다. 한쪽 소스가 시간 초과되어도 다른 소스는 계속 조회합니다.
 
 BIGKinds 등에서 합법적으로 내보낸 CSV는 다음 폴더에 분야별로 저장합니다.
 
@@ -124,7 +158,9 @@ data/
 포함:
 - Internet Archive 자동 검색 및 장애 격리
 - Wikimedia Commons 자동 병렬 검색 및 라이선스 allowlist
-- API 연결/응답 제한 및 소스별 실패 기록
+- Windows/OS 인증서 저장소 연동과 사내 CA 번들 설정
+- 프록시 환경변수 지원 및 외부 API 연결 진단
+- 소스별 타임아웃 설정
 - 카테고리별 CSV 가져오기
 - 두 LLM의 일괄 자료 분류
 - 작성·검수·수정 반복
