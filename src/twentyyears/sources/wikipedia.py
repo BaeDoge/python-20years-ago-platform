@@ -61,17 +61,17 @@ CATEGORY_PAGES: dict[str, tuple[str, ...]] = {
 def _strip_markup(value: str) -> str:
     text = html.unescape(value or "")
     text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
-    text = re.sub(r"<ref\\b[^>]*>.*?</ref\\s*>", " ", text, flags=re.I | re.S)
-    text = re.sub(r"<ref\\b[^>]*/\\s*>", " ", text, flags=re.I)
+    text = re.sub(r"<ref\b[^>]*>.*?</ref\s*>", " ", text, flags=re.I | re.S)
+    text = re.sub(r"<ref\b[^>]*/\s*>", " ", text, flags=re.I)
     text = re.sub(r"<[^>]+>", " ", text)
     # Resolve ordinary internal links and templates without evaluating page content.
-    text = re.sub(r"\\[\\[(?:[^|\\]]+\\|)?([^\\]]+)\\]\\]", r"\\1", text)
-    text = re.sub(r"\\[(?:https?://\\S+)\\s+([^\\]]+)\\]", r"\\1", text)
+    text = re.sub(r"\[\[(?:[^|\]]+\|)?([^\]]+)\]\]", r"\1", text)
+    text = re.sub(r"\[(?:https?://\S+)\s+([^\]]+)\]", r"\1", text)
     for _ in range(3):
-        text = re.sub(r"\\{\\{[^{}]*\\}\\}", " ", text)
+        text = re.sub(r"\{\{[^{}]*\}\}", " ", text)
     text = text.replace("'''", "").replace("''", "")
-    text = re.sub(r"\\[\\d+\\]", " ", text)
-    text = re.sub(r"\\s+", " ", text)
+    text = re.sub(r"\[\d+\]", " ", text)
+    text = re.sub(r"\s+", " ", text)
     return clean_text(text).strip(" |;,:–—-")
 
 
@@ -81,11 +81,11 @@ def _month_number(value: str) -> int | None:
 
 def _parse_date(value: str, current_month: int | None, target_year: int) -> date | None:
     text = _strip_markup(value).strip().replace("–", "-").replace("—", "-")
-    text = re.sub(r"\\([^)]*\\)", "", text).strip()
+    text = re.sub(r"\([^)]*\)", "", text).strip()
     candidates = [
-        r"(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)\\s+(?P<day>\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(?P<year>\\d{4}))?",
-        r"(?P<day>\\d{1,2})(?:st|nd|rd|th)?\\s+(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)(?:\\s+(?P<year>\\d{4}))?",
-        r"(?P<year>\\d{4})[-/](?P<num_month>\\d{1,2})[-/](?P<day>\\d{1,2})",
+        r"(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(?P<year>\d{4}))?",
+        r"(?P<day>\d{1,2})(?:st|nd|rd|th)?\s+(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+(?P<year>\d{4}))?",
+        r"(?P<year>\d{4})[-/](?P<num_month>\d{1,2})[-/](?P<day>\d{1,2})",
     ]
     for pattern in candidates:
         match = re.search(pattern, text, flags=re.I)
@@ -106,7 +106,7 @@ def _parse_date(value: str, current_month: int | None, target_year: int) -> date
             return None
 
     # Month tables often contain only a day number in the first column.
-    if current_month is not None and re.fullmatch(r"0?\\d{1,2}", text):
+    if current_month is not None and re.fullmatch(r"0?\d{1,2}", text):
         try:
             return date(target_year, current_month, int(text))
         except ValueError:
@@ -116,16 +116,16 @@ def _parse_date(value: str, current_month: int | None, target_year: int) -> date
 
 def _event_text(value: str) -> tuple[str, str]:
     text = _strip_markup(value)
-    text = re.sub(r"^[*#;:|!\\s]+", "", text)
-    text = re.sub(r"^(?:19|20)\\d{2}\\s*[-–—:]\\s*", "", text)
+    text = re.sub(r"^[*#;:|!\s]+", "", text)
+    text = re.sub(r"^(?:19|20)\d{2}\s*[-–—:]\s*", "", text)
     text = re.sub(
-        r"^(?:January|February|March|April|May|June|July|August|September|October|November|December)\\s+\\d{1,2}(?:,?\\s+\\d{4})?\\s*[-–—:]\\s*",
+        r"^(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:,?\s+\d{4})?\s*[-–—:]\s*",
         "",
         text,
         flags=re.I,
     )
     text = re.sub(
-        r"^\\d{1,2}\\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\\s+\\d{4})?\\s*[-–—:]\\s*",
+        r"^\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+\d{4})?\s*[-–—:]\s*",
         "",
         text,
         flags=re.I,
@@ -134,7 +134,7 @@ def _event_text(value: str) -> tuple[str, str]:
     if not text:
         return "", ""
     # Prefer a concise title, but retain the complete sourced description.
-    first = re.split(r"\\s+[–—:]\\s+|\\.\\s+", text, maxsplit=1)[0].strip()
+    first = re.split(r"\s+[–—:]\s+|\.\s+", text, maxsplit=1)[0].strip()
     title = first[:100] if first else text[:100]
     if len(title) < 4:
         title = text[:100]
@@ -219,7 +219,7 @@ def _page_records(
                 continue
             if line.startswith(("|", "!")):
                 payload = line[1:].strip()
-                split_cells = re.split(r"\\s*!!?\\s*|\\s*\\|\\|\\s*", payload)
+                split_cells = re.split(r"\s*!!?\s*|\s*\|\|\s*", payload)
                 cells.extend(cell.strip() for cell in split_cells if cell.strip())
         if len(cells) < 2:
             return
@@ -251,7 +251,7 @@ def _page_records(
 
     # First pass: date headings and structured wikitables.
     for line in lines:
-        heading = re.match(r"^\\s*={2,6}\\s*(.*?)\\s*={2,6}\\s*$", line)
+        heading = re.match(r"^\s*={2,6}\s*(.*?)\s*={2,6}\s*$", line)
         if heading:
             if current_exact_section and section_lines:
                 for section_line in section_lines:
@@ -270,7 +270,7 @@ def _page_records(
                 current_exact_section = True
             continue
 
-        if re.match(r"^\\s*\\{\\|", line):
+        if re.match(r"^\s*\{\|", line):
             in_table = True
             table_rows = []
             continue
@@ -298,20 +298,20 @@ def _page_records(
 
     # Second pass: on-this-day and directly dated bullet entries.
     # December_4-style pages use the year as the first token.
-    is_day_page = bool(re.fullmatch(r"[A-Z][a-z]+_\\d{1,2}", page_title))
+    is_day_page = bool(re.fullmatch(r"[A-Z][a-z]+_\d{1,2}", page_title))
     for line in lines:
         stripped = line.strip()
         if not stripped.startswith(("*", "#")):
             continue
         if is_day_page:
-            year_match = re.match(r"^[*#]+\\s*(\\d{4})\\s*[-–—:]\\s*(.+)$", stripped)
+            year_match = re.match(r"^[*#]+\s*(\d{4})\s*[-–—:]\s*(.+)$", stripped)
             if year_match and int(year_match.group(1)) == year:
                 title, summary = _event_text(year_match.group(2))
                 add_record(title, summary, event_day=target, method="on_this_day", original_line=stripped)
                 continue
 
         match = re.match(
-            r"^[*#]+\\s*((?:January|February|March|April|May|June|July|August|September|October|November|December)\\s+\\d{1,2}(?:,?\\s+\\d{4})?|\\d{1,2}\\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\\s+\\d{4})?)\\s*[-–—:]\\s*(.+)$",
+            r"^[*#]+\s*((?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:,?\s+\d{4})?|\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+\d{4})?)\s*[-–—:]\s*(.+)$",
             stripped,
             flags=re.I,
         )
@@ -322,7 +322,7 @@ def _page_records(
 
         # Country-year summaries commonly contain month-only bullet events.
         month_match = re.match(
-            r"^[*#]+\\s*(January|February|March|April|May|June|July|August|September|October|November|December)\\s*[-–—:]\\s*(.+)$",
+            r"^[*#]+\s*(January|February|March|April|May|June|July|August|September|October|November|December)\s*[-–—:]\s*(.+)$",
             stripped,
             flags=re.I,
         )
