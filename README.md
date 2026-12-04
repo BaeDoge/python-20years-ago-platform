@@ -52,7 +52,9 @@ REVIEW_LLM_MODEL=검수에_사용할_Combo_ID
 
 ### 외부 네트워크 설정
 
-기본값은 `SOURCE_SSL_VERIFY=true`이며, Python의 인증서 검증은 Windows/OS 시스템 인증서 저장소를 사용하는 `truststore`를 적용합니다. 사내 보안 장비의 루트 인증서가 Windows 인증서 저장소에 설치되어 있으면 Python에서도 해당 인증서를 신뢰할 수 있습니다. IT에서 제공한 PEM CA 번들은 `REQUESTS_CA_BUNDLE`로 지정할 수 있습니다.\n\n회사 PC처럼 사내 SSL 검사 인증서 때문에 연결이 계속 실패하는 환경에서는 `.env`의 `SOURCE_SSL_VERIFY=false`로 인증서 검증을 명시적으로 끌 수 있습니다. 이 값은 Internet Archive, Wikimedia Commons 및 Commons 이미지 다운로드 요청에 모두 적용됩니다. **이 설정은 서버 인증서와 호스트 이름 확인을 생략하므로 HTTPS 트래픽을 사내 프록시 등이 가로채더라도 탐지하지 못할 수 있습니다. 신뢰하는 회사 네트워크에서 꼭 필요한 경우에만 사용하고, 기본값은 `true`로 유지하세요.**
+기본값은 `SOURCE_SSL_VERIFY=true`이며, Python의 인증서 검증은 Windows/OS 시스템 인증서 저장소를 사용하는 `truststore`를 적용합니다. 사내 보안 장비의 루트 인증서가 Windows 인증서 저장소에 설치되어 있으면 Python에서도 해당 인증서를 신뢰할 수 있습니다. IT에서 제공한 PEM CA 번들은 `REQUESTS_CA_BUNDLE`로 지정할 수 있습니다.
+
+회사 PC처럼 사내 SSL 검사 인증서 때문에 연결이 계속 실패하는 환경에서는 `.env`의 `SOURCE_SSL_VERIFY=false`로 인증서 검증을 명시적으로 끌 수 있습니다. 이 값은 Internet Archive, Wikimedia Commons 및 Commons 이미지 다운로드 요청에 모두 적용됩니다. **이 설정은 서버 인증서와 호스트 이름 확인을 생략하므로 HTTPS 트래픽을 사내 프록시 등이 가로채더라도 탐지하지 못할 수 있습니다. 신뢰하는 회사 네트워크에서 꼭 필요한 경우에만 사용하고, 기본값은 `true`로 유지하세요.**
 
 사내 CA가 Windows 인증서 저장소에 설치되어 있지 않고 IT 부서가 별도 PEM 인증서 번들을 제공한 경우에만 `.env`에 경로를 지정합니다.
 
@@ -69,6 +71,8 @@ HTTPS_PROXY=http://proxy.company.local:8080
 HTTP_PROXY=http://proxy.company.local:8080
 ```
 
+회사 방화벽에서 `archive.org` 연결이 차단된 경우 `.env`에서 `ENABLE_INTERNET_ARCHIVE=false`로 설정할 수 있습니다. 이 경우 메뉴 1과 메뉴 2는 Internet Archive 요청을 건너뛰고 Commons만 조회하며, 불필요한 연결 시간 초과를 반복하지 않습니다. 다시 허용된 네트워크에서 실행할 때는 `true`로 되돌리면 됩니다.
+
 외부 API 연결 시간이 부족한 경우 다음 값을 조정할 수 있습니다.
 
 ```dotenv
@@ -77,7 +81,7 @@ SOURCE_READ_TIMEOUT_SECONDS=30
 SOURCE_IMAGE_READ_TIMEOUT_SECONDS=60
 ```
 
-메뉴 5는 두 API에 결과를 저장하지 않는 가벼운 HTTPS 요청을 보내고 실패 원인을 구분합니다. `SOURCE_SSL_VERIFY` 설정도 표시하며, `false`일 때는 인증서 검증이 생략된다는 경고를 보여줍니다.
+메뉴 5는 활성화된 외부 API에 결과를 저장하지 않는 가벼운 HTTPS 요청을 보내고 실패 원인을 구분합니다. `ENABLE_INTERNET_ARCHIVE=false`이면 Archive 진단도 건너뜁니다. `SOURCE_SSL_VERIFY` 설정도 표시하며, `false`일 때는 인증서 검증이 생략된다는 경고를 보여줍니다.
 
 - 인증서 오류: 시스템 인증서 저장소 또는 IT가 제공한 CA 번들 확인
 - 프록시 오류: 프록시 주소 및 인증 정책 확인
@@ -132,7 +136,7 @@ data/inbox/
 
 - 초기 자동 허용은 Public Domain/CC0/CC BY/CC BY-SA allowlist 기준입니다.
 - NC/ND/GFDL/미확인 라이선스는 자동 다운로드 대상에서 제외합니다.
-- 자동 준비된 사진도 촬영일은 기본적으로 미확인입니다. 실제 당시 현장 사진이라고 단정하지 않고 자료 이미지로 다룹니다.
+- 자동 다운로드는 선택 분야 이미지 중 EXIF `DateTimeOriginal`의 날짜가 목표일과 정확히 일치하는 후보만 대상으로 합니다. 일반 `DateTime`(파일 수정·내보내기 시각일 수 있음)은 촬영일로 취급하지 않으며, 촬영일 정보가 없거나 목표일과 다른 이미지는 자동 다운로드에서 제외합니다. `DateTimeOriginal` 역시 실제 촬영을 독립적으로 증명하지는 않으므로 최종 검수가 필요합니다.
 - 최종 카드뉴스를 확인할 때 이미지의 실제 내용, 주제 적합성, 저작자 및 라이선스 표기를 확인하세요.
 - CC BY-SA 등 ShareAlike 조건은 해당 조건을 준수해야 합니다.
 

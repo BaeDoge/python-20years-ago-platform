@@ -14,6 +14,7 @@ from .dates import twenty_years_before
 from .db import Database
 from .editorial import build_draft, classify_pending_records, review_draft, revise_draft
 from .llm import LLMClient
+from .network import internet_archive_enabled
 from .renderer import render_slide
 from .sources.commons import CommonsCollector
 from .sources.csv_importer import import_csv
@@ -31,6 +32,12 @@ def _db() -> tuple[Database, object]:
     db = Database(settings.db_path)
     db.initialize()
     return db, settings
+
+
+def _image_date_matches_target(value: object, target_date: str) -> bool:
+    """Require an image timestamp whose calendar date matches the card date."""
+    date_text = str(value or "").strip()[:10].replace(":", "-").replace("/", "-")
+    return date_text == target_date
 
 
 AUTO_SEARCH_TERMS = {
@@ -87,13 +94,18 @@ def collect_category_sources(
 
     def search_commons(category: str, query: str) -> list[dict[str, Any]]:
         collector = CommonsCollector(settings.commons_user_agent)
-        return collector.search(query, image_limit)
+        return collector.search(query, image_limit, category)
 
+    archive_enabled = internet_archive_enabled()
     print("자료 소스별 검색을 병렬 실행합니다. 한 소스가 실패해도 나머지는 계속됩니다.")
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(categories) * 2))) as executor:
+    if not archive_enabled:
+        print("Internet Archive: .env의 ENABLE_INTERNET_ARCHIVE=false 설정으로 검색을 건너뜁니다.")
+
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(categories) * (2 if archive_enabled else 1)))) as executor:
         for category in categories:
             terms = AUTO_SEARCH_TERMS[category]
-            jobs[executor.submit(search_archive, category, terms["archive"])] = (category, "archive")
+            if archive_enabled:
+                jobs[executor.submit(search_archive, category, terms["archive"])] = (category, "archive")
             jobs[executor.submit(search_commons, category, terms["commons"])] = (category, "commons")
 
         for future in as_completed(jobs):
@@ -183,7 +195,7 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
 def cmd_search_commons(args: argparse.Namespace) -> None:
     db, settings = _db()
     collector = CommonsCollector(settings.commons_user_agent)
-    items = collector.search(args.query, args.limit)
+    items = collector.search(args.query, args.limit, getattr(args, "category", "unknown"))
     inserted = sum(1 for item in items if db.insert_image(item))
     db.close()
     print(f"Commons 검색 {len(items)}개, 신규 저장 {inserted}개")
@@ -193,6 +205,9 @@ def cmd_search_commons(args: argparse.Namespace) -> None:
 
 
 def cmd_search_archive(args: argparse.Namespace) -> None:
+    if not internet_archive_enabled():
+        print("Internet Archive 검색이 비활성화되어 있습니다. .env의 ENABLE_INTERNET_ARCHIVE=true로 변경하세요.")
+        return
     db, settings = _db()
     collector = InternetArchiveCollector(settings.commons_user_agent)
     items = collector.search(args.query, args.year, args.limit, normalize_category(args.category))
@@ -324,7 +339,15 @@ def cmd_draft(args: argparse.Namespace) -> int | None:
         print(f"[{category}] 검증 조건을 통과한 자료가 없어 원고 생성을 건너뜁니다.")
         return None
     records = [dict(row) for row in rows]
-    images = [dict(row) for row in db.rows("SELECT * FROM image_assets WHERE license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL ORDER BY id DESC LIMIT 40")]
+    images = [
+        dict(row) for row in db.rows(
+            """SELECT * FROM image_assets
+               WHERE category=? AND license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL
+               ORDER BY id DESC LIMIT 40""",
+            (category,),
+        )
+        if _image_date_matches_target(row["image_taken_at"], target_date)
+    ]
     writer = LLMClient(settings, profile="writer")
     reviewer = LLMClient(settings, profile="review")
     draft = build_draft(writer, target_date, category, records, images)
@@ -468,14 +491,37 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
 
     verified, held = _batch_verify_pending(db, settings, target_date, categories)
 
-    # Download and prepare only files that passed the source-code license allowlist.
-    # Their capture date remains unverified and must be visually checked in final cards.
-    collector = CommonsCollector(settings.commons_user_agent)
+    # Consider only images belonging to the selected categories.
+    # Never pull unrelated images left in the database by an earlier run.
+    placeholders = ",".join("?" for _ in categories)
     candidates = db.rows(
-        "SELECT * FROM image_assets WHERE license_allowed=1 AND approved_for_use=0 ORDER BY id DESC LIMIT 30"
+        f"""SELECT * FROM image_assets
+            WHERE category IN ({placeholders})
+              AND license_allowed=1 AND approved_for_use=0
+            ORDER BY id DESC""",
+        tuple(categories),
     )
+    per_category: dict[str, int] = {}
+    selected_candidates = []
+    skipped_date = 0
+    for row in candidates:
+        row_category = str(row["category"])
+        image_date = str(row["image_taken_at"] or "").strip()
+        if not _image_date_matches_target(image_date, target_date):
+            skipped_date += 1
+            print(
+                f"[이미지 {row['id']}] 자동 다운로드 보류: 촬영일 메타데이터가 "
+                f"기준일 {target_date}와 일치하지 않음 ({image_date or '날짜 정보 없음'})"
+            )
+            continue
+        if per_category.get(row_category, 0) >= 3:
+            continue
+        per_category[row_category] = per_category.get(row_category, 0) + 1
+        selected_candidates.append(row)
+
+    collector = CommonsCollector(settings.commons_user_agent)
     downloaded = 0
-    for image_row in candidates:
+    for image_row in selected_candidates:
         image = dict(image_row)
         try:
             local_path = collector.download(image, settings.data_dir / "images")
@@ -484,7 +530,8 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
                    approved_for_use=1, review_note=? WHERE id=? AND license_allowed=1""",
                 (
                     str(local_path),
-                    "허용 라이선스 allowlist 기준 자동 준비. 촬영일은 미확인 상태이므로 최종 카드에서 사진 내용과 출처 확인 필요.",
+                    f"허용 라이선스 및 촬영일 메타데이터 날짜 {target_date} 확인 후 자동 준비. "
+                    "메타데이터만으로 실제 촬영일·사진 내용을 확정할 수 없으므로 최종 검수 필요.",
                     image["id"],
                 ),
             )
@@ -494,7 +541,10 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     db.conn.commit()
     db.close()
 
-    print(f"준비 결과: CSV 신규 {imported}개 / 날짜 합의 {verified}개 / 보류 {held}개 / 이미지 다운로드 {downloaded}개")
+    print(
+        f"준비 결과: CSV 신규 {imported}개 / 날짜 합의 {verified}개 / 보류 {held}개 / "
+        f"이미지 다운로드 {downloaded}개 / 목표일 불일치 이미지 보류 {skipped_date}개"
+    )
     generated = 0
     for category in categories:
         try:
@@ -534,19 +584,25 @@ def cmd_collect(args: argparse.Namespace) -> None:
     successes = 0
     failures = 0
 
-    try:
-        archive = InternetArchiveCollector(settings.commons_user_agent)
-        items = archive.search(args.query, year, args.limit, category)
-        inserted = sum(1 for item in items if db.insert_record(item))
-        successes += 1
-        print(f"[Internet Archive] 검색 {len(items)}개 / 신규 저장 {inserted}개")
-    except Exception as exc:
-        failures += 1
-        print(f"[Internet Archive] 수집 실패: {type(exc).__name__}: {exc}")
+    total_sources = 0
+    if internet_archive_enabled():
+        total_sources += 1
+        try:
+            archive = InternetArchiveCollector(settings.commons_user_agent)
+            items = archive.search(args.query, year, args.limit, category)
+            inserted = sum(1 for item in items if db.insert_record(item))
+            successes += 1
+            print(f"[Internet Archive] 검색 {len(items)}개 / 신규 저장 {inserted}개")
+        except Exception as exc:
+            failures += 1
+            print(f"[Internet Archive] 수집 실패: {type(exc).__name__}: {exc}")
+    else:
+        print("[Internet Archive] .env 설정으로 비활성화되어 검색을 건너뜁니다.")
 
+    total_sources += 1
     try:
         commons = CommonsCollector(settings.commons_user_agent)
-        items = commons.search(args.query, args.image_limit)
+        items = commons.search(args.query, args.image_limit, category)
         inserted = sum(1 for item in items if db.insert_image(item))
         allowed = sum(1 for item in items if item.get("license_allowed"))
         successes += 1
@@ -556,7 +612,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
         print(f"[Wikimedia Commons] 수집 실패: {type(exc).__name__}: {exc}")
 
     db.close()
-    print(f"자료 수집 결과: 성공 소스 {successes}/2, 실패 소스 {failures}/2")
+    print(f"자료 수집 결과: 성공 소스 {successes}/{total_sources}, 실패 소스 {failures}/{total_sources}")
 
 
 def cmd_export_draft(args: argparse.Namespace) -> None:

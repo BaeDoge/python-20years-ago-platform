@@ -19,6 +19,13 @@ def ssl_verify() -> bool:
     """Return whether external source TLS certificate verification is enabled."""
     raw = os.getenv("SOURCE_SSL_VERIFY", "true").strip().lower()
     if raw in {"0", "false", "no", "off"}:
+        # The application emits one explicit warning; suppress urllib3's repeated
+        # per-request warning to keep parallel collection logs readable.
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except ImportError:
+            pass
         warnings.warn(
             "SOURCE_SSL_VERIFY=false: TLS server certificates and hostnames are NOT verified. "
             "Use only on a trusted network; HTTPS traffic may be intercepted.",
@@ -45,6 +52,12 @@ def enable_system_cert_store() -> bool:
     import truststore
     truststore.inject_into_ssl()
     return True
+
+
+def internet_archive_enabled() -> bool:
+    """Allow company networks to disable the provider when its domain is blocked."""
+    raw = os.getenv("ENABLE_INTERNET_ARCHIVE", "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
 
 
 def source_timeout() -> tuple[int, int]:

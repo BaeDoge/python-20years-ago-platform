@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS image_assets (
     title TEXT NOT NULL,
     description TEXT,
     source_name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'unknown',
     source_page_url TEXT NOT NULL,
     image_url TEXT NOT NULL,
     local_path TEXT,
@@ -87,6 +88,17 @@ class Database:
 
     def initialize(self) -> None:
         self.conn.executescript(SCHEMA)
+        # Upgrade databases created before image category tracking was added.
+        image_columns = {
+            row["name"] for row in self.conn.execute("PRAGMA table_info(image_assets)").fetchall()
+        }
+        if "category" not in image_columns:
+            self.conn.execute(
+                "ALTER TABLE image_assets ADD COLUMN category TEXT NOT NULL DEFAULT 'unknown'"
+            )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_image_assets_category ON image_assets(category)"
+        )
         self.conn.commit()
 
     def close(self) -> None:
@@ -108,7 +120,7 @@ class Database:
 
     def insert_image(self, item: dict[str, Any]) -> bool:
         keys = [
-            "fingerprint", "title", "description", "source_name", "source_page_url", "image_url",
+            "fingerprint", "title", "description", "source_name", "category", "source_page_url", "image_url",
             "local_path", "artist", "credit", "license_short", "license_url", "license_allowed",
             "license_reason", "approved_for_use", "review_note", "image_taken_at", "image_date_status", "downloaded_at", "raw_json",
         ]
@@ -116,8 +128,20 @@ class Database:
             f"INSERT OR IGNORE INTO image_assets ({','.join(keys)}) VALUES ({','.join('?' for _ in keys)})",
             [item.get(k) for k in keys],
         )
+        inserted = cur.rowcount > 0
+        enriched = False
+        category = str(item.get("category") or "unknown")
+        if not inserted and category != "unknown":
+            # Older databases contain image rows without category metadata.
+            # Enrich only unknown rows; never overwrite an established category.
+            update = self.conn.execute(
+                """UPDATE image_assets SET category=?
+                   WHERE fingerprint=? AND category='unknown'""",
+                (category, item.get("fingerprint")),
+            )
+            enriched = update.rowcount > 0
         self.conn.commit()
-        return cur.rowcount > 0
+        return inserted or enriched
 
     def rows(self, query: str, params: tuple = ()) -> list[sqlite3.Row]:
         return list(self.conn.execute(query, params).fetchall())
