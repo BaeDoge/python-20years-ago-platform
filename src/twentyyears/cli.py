@@ -145,7 +145,7 @@ def collect_topic_images(
     categories: list[str],
     *,
     per_category_limit: int = 3,
-    image_limit: int = 2,
+    image_limit: int = 5,
 ) -> tuple[int, list[str]]:
     """Search Commons only after independent LLM date review approves source records."""
     image_count = 0
