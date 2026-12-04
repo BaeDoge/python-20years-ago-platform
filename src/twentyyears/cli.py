@@ -383,16 +383,20 @@ def cmd_draft(args: argparse.Namespace) -> int | None:
         db.close()
         print(f"[{category}] 검증 조건을 통과한 자료가 없어 원고 생성을 건너뜁니다.")
         return None
+
     records = [dict(row) for row in rows]
+    record_ids = [int(record["id"]) for record in records]
+    placeholders = ",".join("?" for _ in record_ids)
     images = [
         dict(row) for row in db.rows(
-            """SELECT * FROM image_assets
-               WHERE category=? AND license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL
-               ORDER BY id DESC LIMIT 40""",
-            (category,),
+            f"""SELECT * FROM image_assets
+                WHERE category=? AND related_record_id IN ({placeholders})
+                  AND license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL
+                ORDER BY id DESC LIMIT 30""",
+            (category, *record_ids),
         )
-        if _image_date_matches_target(row["image_taken_at"], target_date)
     ]
+
     writer = LLMClient(settings, profile="writer")
     reviewer = LLMClient(settings, profile="review")
     draft = build_draft(writer, target_date, category, records, images)
@@ -516,12 +520,13 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     categories = list(CATEGORIES) if args.category == "all" else [normalize_category(args.category)]
     print(f"자동 제작 시작: 기준일={target_date} | 분야={', '.join(categories)}")
 
-    archive_count, searched_images, collection_failures = collect_category_sources(
+    archive_count, text_count, image_count, collection_failures = collect_category_sources(
         db, settings, target_date, categories
     )
     print(
-        f"온라인 수집 결과: Internet Archive 신규 {archive_count}개 / "
-        f"Commons 신규 {searched_images}개 / 소스 오류 {len(collection_failures)}건"
+        f"온라인 수집 결과: Wikipedia 텍스트 신규 {text_count}개 / "
+        f"Internet Archive 신규 {archive_count}개 / 주제 연결 이미지 신규 {image_count}개 / "
+        f"소스 오류 {len(collection_failures)}건"
     )
 
     # Import data/inbox/<category>.csv automatically when present.
@@ -536,59 +541,58 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
 
     verified, held = _batch_verify_pending(db, settings, target_date, categories)
 
-    # Consider only images belonging to the selected categories.
-    # Never pull unrelated images left in the database by an earlier run.
-    placeholders = ",".join("?" for _ in categories)
-    candidates = db.rows(
-        f"""SELECT * FROM image_assets
-            WHERE category IN ({placeholders})
-              AND license_allowed=1 AND approved_for_use=0
-            ORDER BY id DESC""",
-        tuple(categories),
-    )
-    per_category: dict[str, int] = {}
-    selected_candidates = []
-    skipped_date = 0
-    for row in candidates:
-        row_category = str(row["category"])
-        image_date = str(row["image_taken_at"] or "").strip()
-        if not _image_date_matches_target(image_date, target_date):
-            skipped_date += 1
-            print(
-                f"[이미지 {row['id']}] 자동 다운로드 보류: 촬영일 메타데이터가 "
-                f"기준일 {target_date}와 일치하지 않음 ({image_date or '날짜 정보 없음'})"
-            )
-            continue
-        if per_category.get(row_category, 0) >= 3:
-            continue
-        per_category[row_category] = per_category.get(row_category, 0) + 1
-        selected_candidates.append(row)
-
-    collector = CommonsCollector(settings.commons_user_agent)
+    # Download only licensed images connected to a record that passed date triage.
+    # The image is topical/illustrative; its capture date is not assumed to be the event date.
     downloaded = 0
-    for image_row in selected_candidates:
-        image = dict(image_row)
-        try:
-            local_path = collector.download(image, settings.data_dir / "images")
-            db.conn.execute(
-                """UPDATE image_assets SET local_path=?, downloaded_at=CURRENT_TIMESTAMP,
-                   approved_for_use=1, review_note=? WHERE id=? AND license_allowed=1""",
-                (
-                    str(local_path),
-                    f"허용 라이선스 및 촬영일 메타데이터 날짜 {target_date} 확인 후 자동 준비. "
-                    "메타데이터만으로 실제 촬영일·사진 내용을 확정할 수 없으므로 최종 검수 필요.",
-                    image["id"],
-                ),
-            )
-            downloaded += 1
-        except Exception as exc:
-            print(f"[이미지 {image['id']}] 다운로드 보류: {exc}")
+    for category in categories:
+        usable_records = db.rows(
+            """SELECT id FROM records WHERE category=? AND (
+                (date_accuracy='EXACT' AND event_date=?) OR
+                (date_accuracy='PERIOD' AND period_start IS NOT NULL AND period_end IS NOT NULL
+                    AND period_start<=? AND period_end>=?) OR
+                (date_accuracy='YEAR_ONLY' AND (
+                    substr(event_date,1,4)=substr(?,1,4) OR substr(published_at,1,4)=substr(?,1,4)
+                ))
+            ) ORDER BY CASE date_accuracy WHEN 'EXACT' THEN 0 WHEN 'PERIOD' THEN 1 ELSE 2 END, id LIMIT 40""",
+            (category, target_date, target_date, target_date, target_date, target_date),
+        )
+        record_ids = [int(row["id"]) for row in usable_records]
+        if not record_ids:
+            continue
+        placeholders = ",".join("?" for _ in record_ids)
+        image_rows = db.rows(
+            f"""SELECT * FROM image_assets
+                WHERE category=? AND related_record_id IN ({placeholders})
+                  AND license_allowed=1 AND approved_for_use=0
+                ORDER BY id DESC LIMIT 3""",
+            (category, *record_ids),
+        )
+        collector = CommonsCollector(settings.commons_user_agent)
+        for image_row in image_rows:
+            image = dict(image_row)
+            try:
+                local_path = collector.download(image, settings.data_dir / "images")
+                db.conn.execute(
+                    """UPDATE image_assets SET local_path=?, downloaded_at=CURRENT_TIMESTAMP,
+                       approved_for_use=1, review_note=? WHERE id=? AND license_allowed=1
+                         AND related_record_id=?""",
+                    (
+                        str(local_path),
+                        "날짜 검증을 통과한 소재의 제목으로 검색한 주제 참고 이미지. "
+                        "촬영일은 미확인일 수 있으며 실제 사건 당일 사진이라고 표현하지 않고 LLM 이미지 검수 대상에 포함.",
+                        image["id"],
+                        image.get("related_record_id"),
+                    ),
+                )
+                downloaded += 1
+            except Exception as exc:
+                print(f"[이미지 {image['id']}] 주제 연결 이미지 다운로드 보류: {exc}")
     db.conn.commit()
     db.close()
 
     print(
         f"준비 결과: CSV 신규 {imported}개 / 날짜 합의 {verified}개 / 보류 {held}개 / "
-        f"이미지 다운로드 {downloaded}개 / 목표일 불일치 이미지 보류 {skipped_date}개"
+        f"주제 연결 이미지 다운로드 {downloaded}개"
     )
     generated = 0
     for category in categories:
@@ -607,17 +611,18 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
                 print(f"[{category}] LLM 검수 보류. 카드 이미지는 생성하지 않았습니다.")
         except Exception as exc:
             print(f"[{category}] 처리 중 오류가 발생해 다음 분야로 넘어갑니다: {exc}")
-    total_sources = archive_count + searched_images + imported
+    total_sources = archive_count + text_count + imported
     if generated:
         print(f"자동 제작 결과: {generated}/{len(categories)}개 분야 카드뉴스 생성")
     else:
         print(
             "카드뉴스가 생성되지 않았습니다. "
-            f"수집 신규 {total_sources}개, 날짜 검수 합의 {verified}개, 보류 {held}개. "
-            "검색 결과가 없거나 날짜 근거가 부족하거나 LLM 검수를 통과하지 못했습니다."
+            f"날짜 자료 신규 {total_sources}개, 날짜 검수 합의 {verified}개, 보류 {held}개. "
+            "해당 날짜에 일치하는 연대기 기록이 없거나 날짜 근거가 부족할 수 있습니다."
         )
     if collection_failures:
-        print("수집에 실패한 소스가 있습니다. 위의 소스별 오류를 확인하세요.")
+        print("일부 자료 소스에 오류가 있습니다. 위의 소스별 오류를 확인하세요.")
+
 
 
 def cmd_collect(args: argparse.Namespace) -> None:
@@ -625,13 +630,24 @@ def cmd_collect(args: argparse.Namespace) -> None:
     category = normalize_category(args.category)
     year = int(target_date[:4])
     db, settings = _db()
-    print(f"자료 수집: {target_date} / {category} / {args.query}")
+    print(f"자료 수집: {target_date} / {category} / 사용자 키워드: {args.query}")
+
     successes = 0
     failures = 0
+    total_sources = 2 + (1 if internet_archive_enabled() else 0)
 
-    total_sources = 0
+    try:
+        wikipedia = WikipediaCollector(settings.commons_user_agent)
+        wiki_items = wikipedia.search(target_date, category, limit=args.limit)
+        inserted = sum(1 for item in wiki_items if db.insert_record(item))
+        successes += 1
+        print(f"[Wikipedia 연대기] 날짜 일치 후보 {len(wiki_items)}개 / 신규 저장 {inserted}개")
+    except Exception as exc:
+        failures += 1
+        wiki_items = []
+        print(f"[Wikipedia 연대기] 수집 실패: {type(exc).__name__}: {exc}")
+
     if internet_archive_enabled():
-        total_sources += 1
         try:
             archive = InternetArchiveCollector(settings.commons_user_agent)
             items = archive.search(args.query, year, args.limit, category)
@@ -644,14 +660,16 @@ def cmd_collect(args: argparse.Namespace) -> None:
     else:
         print("[Internet Archive] .env 설정으로 비활성화되어 검색을 건너뜁니다.")
 
-    total_sources += 1
+    # Manual Commons searches remain available, but these images are not attached
+    # to a card topic and therefore are not used by automatic draft generation.
     try:
         commons = CommonsCollector(settings.commons_user_agent)
         items = commons.search(args.query, args.image_limit, category)
         inserted = sum(1 for item in items if db.insert_image(item))
         allowed = sum(1 for item in items if item.get("license_allowed"))
         successes += 1
-        print(f"[Wikimedia Commons] 검색 {len(items)}개 / 신규 저장 {inserted}개 / 허용 라이선스 후보 {allowed}개")
+        print(f"[Wikimedia Commons] 수동 이미지 검색 {len(items)}개 / 신규 저장 {inserted}개 / 허용 라이선스 후보 {allowed}개")
+        print("참고: 수동 검색 이미지는 특정 날짜 자료와 자동 연결되지 않으므로 자동 카드뉴스에는 사용되지 않습니다.")
     except Exception as exc:
         failures += 1
         print(f"[Wikimedia Commons] 수집 실패: {type(exc).__name__}: {exc}")
@@ -660,219 +678,4 @@ def cmd_collect(args: argparse.Namespace) -> None:
     print(f"자료 수집 결과: 성공 소스 {successes}/{total_sources}, 실패 소스 {failures}/{total_sources}")
 
 
-def cmd_export_draft(args: argparse.Namespace) -> None:
-    db, settings = _db()
-    rows = db.rows("SELECT * FROM drafts WHERE id=?", (args.draft_id,))
-    if not rows:
-        db.close()
-        raise SystemExit("초안 ID를 찾지 못했습니다.")
-    row = rows[0]
-    output_dir = settings.data_dir / "inbox" / "drafts"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"draft_{args.draft_id}.json"
-    output_path.write_text(json.dumps(json.loads(row["content_json"]), ensure_ascii=False, indent=2), encoding="utf-8")
-    db.close()
-    print(f"편집용 JSON 내보내기 완료: {output_path}")
 
-
-def cmd_update_draft(args: argparse.Namespace) -> None:
-    db, settings = _db()
-    rows = db.rows("SELECT * FROM drafts WHERE id=?", (args.draft_id,))
-    if not rows:
-        db.close()
-        raise SystemExit("초안 ID를 찾지 못했습니다.")
-    row = rows[0]
-    try:
-        edited = json.loads(Path(args.file).read_text(encoding="utf-8"))
-        if not isinstance(edited, dict) or edited.get("status") != "ready":
-            raise ValueError("편집 JSON의 최상위 객체와 status='ready'가 필요합니다.")
-        records = [dict(x) for x in db.rows("SELECT * FROM records WHERE category=?", (row["category"],))]
-        images = [dict(x) for x in db.rows("SELECT * FROM image_assets WHERE license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL")]
-        from .editorial import validate_draft
-        validate_draft(edited, row["target_date"], row["category"], records, images)
-    except Exception as exc:
-        db.close()
-        raise SystemExit(f"편집 JSON 검증 실패: {exc}")
-
-    # An edited draft must be reviewed again; the previous LLM review is stale.
-    edited.pop("review_report", None)
-    db.conn.execute(
-        "UPDATE drafts SET title=?, content_json=?, status='REVIEW_REQUIRED', approval_note=NULL WHERE id=?",
-        (str(edited.get("title") or row["title"]), json.dumps(edited, ensure_ascii=False), args.draft_id),
-    )
-    db.conn.commit()
-    db.close()
-    print(f"초안 {args.draft_id} 갱신 완료. 이전 검수는 무효화되었으며 사람 승인 후 렌더링할 수 있습니다.")
-
-
-def cmd_list_drafts(args: argparse.Namespace) -> None:
-    db, _ = _db()
-    for row in db.rows("SELECT id,target_date,category,title,status,created_at FROM drafts ORDER BY id DESC"):
-        print(f"[{row['id']}] {row['target_date']} | {row['category']} | {row['status']} | {row['title']}")
-    db.close()
-
-
-def cmd_approve_draft(args: argparse.Namespace) -> None:
-    db, _ = _db()
-    rows = db.rows("SELECT * FROM drafts WHERE id=?", (args.draft_id,))
-    if not rows:
-        db.close()
-        raise SystemExit("초안 ID를 찾지 못했습니다.")
-    db.conn.execute("UPDATE drafts SET status='APPROVED', approval_note=? WHERE id=?", (args.note, args.draft_id))
-    db.conn.commit()
-    db.close()
-    print(f"초안 {args.draft_id}를 사람 검수 승인 상태로 변경했습니다. 승인 메모: {args.note}")
-
-
-def cmd_render(args: argparse.Namespace) -> None:
-    db, settings = _db()
-    rows = db.rows("SELECT * FROM drafts WHERE id=?", (args.draft_id,))
-    if not rows:
-        db.close()
-        raise SystemExit("초안 ID를 찾지 못했습니다.")
-    row = dict(rows[0])
-    if row["status"] not in {"REVIEWED", "APPROVED"}:
-        db.close()
-        raise SystemExit("로컬 검수 통과(REVIEWED) 또는 사람 승인(APPROVED) 상태인 원고만 렌더링할 수 있습니다.")
-    draft = json.loads(row["content_json"])
-    images = [dict(x) for x in db.rows("SELECT * FROM image_assets") ]
-    images = [x for x in images if x.get("approved_for_use")]
-    image_by_id = {int(x["id"]): x for x in images}
-    records = [dict(x) for x in db.rows("SELECT * FROM records")]
-    record_by_id = {int(x["id"]): x for x in records}
-    slides = draft.get("slides", [])
-    out_dir = settings.data_dir / "cards" / row["target_date"] / row["category"]
-    for index, slide in enumerate(slides, start=1):
-        filename = f"{index:02d}.png"
-        output = out_dir / filename
-        render_slide(settings, draft, slide, index, len(slides), image_by_id, output, record_by_id)
-        db.add_export(args.draft_id, index, str(output))
-        print(output)
-
-    provenance = []
-    for index, slide in enumerate(slides, start=1):
-        cited = [record_by_id[int(rid)] for rid in slide.get("evidence_record_ids", []) if int(rid) in record_by_id]
-        asset_id = slide.get("image_asset_id")
-        asset = image_by_id.get(int(asset_id)) if asset_id is not None else None
-        provenance.append({
-            "slide_no": index,
-            "evidence_records": [{k: r.get(k) for k in ["id", "title", "publisher", "source_name", "source_url", "published_at", "event_date", "date_accuracy", "verification_note", "verification_source_url"]} for r in cited],
-            "image": ({k: asset.get(k) for k in ["id", "title", "source_page_url", "artist", "license_short", "license_url", "image_taken_at", "image_date_status"]} if asset else None),
-        })
-    (out_dir / "sources.json").write_text(
-        json.dumps({"target_date": row["target_date"], "category": row["category"], "slides": provenance}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    db.close()
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="20years-ago", description="20년 전 오늘 자료 수집 및 카드뉴스 생성")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    p = sub.add_parser("auto-create", help="자료 일괄 검수부터 카드뉴스 생성까지 자동 처리")
-    p.add_argument("--target-date", default=None)
-    p.add_argument("--category", default="all", choices=["all", *CATEGORIES.keys()])
-    p.set_defaults(func=cmd_auto_create)
-
-    p = sub.add_parser("collect", help="Internet Archive와 Commons 자료를 한 번에 수집")
-    p.add_argument("--target-date", default=None)
-    p.add_argument("--category", default="history", choices=list(CATEGORIES))
-    p.add_argument("--query", required=True)
-    p.add_argument("--limit", type=int, default=30)
-    p.add_argument("--image-limit", type=int, default=20)
-    p.set_defaults(func=cmd_collect)
-
-    p = sub.add_parser("init", help="데이터베이스 및 폴더 초기화")
-    p.set_defaults(func=cmd_init)
-
-    p = sub.add_parser("target-date", help="KST 기준 오늘의 20년 전 날짜 계산")
-    p.set_defaults(func=cmd_target_date)
-
-    p = sub.add_parser("check-llm", help="작성 API와 로컬 검수 API 연결 및 모델 ID 확인")
-    p.set_defaults(func=cmd_check_llm)
-
-    p = sub.add_parser("import-csv", help="BIGKinds 등에서 내보낸 CSV 가져오기")
-    p.add_argument("--file", required=True)
-    p.add_argument("--category", default="history", choices=list(CATEGORIES))
-    p.set_defaults(func=cmd_import_csv)
-
-    p = sub.add_parser("search-commons", help="Wikimedia Commons 이미지 검색")
-    p.add_argument("--query", required=True)
-    p.add_argument("--limit", type=int, default=20)
-    p.set_defaults(func=cmd_search_commons)
-
-    p = sub.add_parser("search-archive", help="Internet Archive 메타데이터 검색(Lucene query)")
-    p.add_argument("--query", required=True, help='예: title:(Seoul) 또는 subject:(mobile phone)')
-    p.add_argument("--year", type=int, default=None)
-    p.add_argument("--category", default="history", choices=list(CATEGORIES))
-    p.add_argument("--limit", type=int, default=50)
-    p.set_defaults(func=cmd_search_archive)
-
-    p = sub.add_parser("list-records", help="수집 자료 목록")
-    p.add_argument("--target-date", default=None, help="생략하면 KST 기준 오늘로부터 20년 전 날짜")
-    p.set_defaults(func=cmd_list_records)
-
-    p = sub.add_parser("list-images", help="이미지 및 라이선스 목록")
-    p.set_defaults(func=cmd_list_images)
-
-    p = sub.add_parser("verify-record", help="자료의 실제 발생일/기간을 근거 URL로 검증 승인")
-    p.add_argument("--record-id", type=int, required=True)
-    p.add_argument("--accuracy", required=True, choices=["EXACT", "PERIOD", "YEAR_ONLY", "UNKNOWN"])
-    p.add_argument("--note", required=True)
-    p.add_argument("--evidence-url", default="")
-    p.set_defaults(func=cmd_verify_record)
-
-    p = sub.add_parser("approve-image", help="라이선스 및 사진 내용 확인 후 이미지 사용 승인")
-    p.add_argument("--image-id", type=int, required=True)
-    p.add_argument("--note", required=True)
-    p.add_argument("--image-date-status", choices=["VERIFIED_2006", "VERIFIED_OTHER", "UNVERIFIED", "NOT_RELEVANT"], default="UNVERIFIED")
-    p.set_defaults(func=cmd_approve_image)
-
-    p = sub.add_parser("download-image", help="허용 라이선스 이미지 다운로드")
-    p.add_argument("--image-id", type=int, required=True)
-    p.set_defaults(func=cmd_download_image)
-
-    p = sub.add_parser("draft", help="LLM 카드뉴스 원고 초안 생성")
-    p.add_argument("--target-date", default=None, help="생략하면 KST 기준 오늘로부터 20년 전 날짜")
-    p.add_argument("--category", required=True, choices=list(CATEGORIES))
-    p.set_defaults(func=cmd_draft)
-
-    p = sub.add_parser("list-drafts", help="생성 원고 목록")
-    p.set_defaults(func=cmd_list_drafts)
-
-    p = sub.add_parser("export-draft", help="초안을 편집 가능한 JSON 파일로 내보내기")
-    p.add_argument("--draft-id", type=int, required=True)
-    p.set_defaults(func=cmd_export_draft)
-
-    p = sub.add_parser("update-draft", help="편집한 JSON을 검증한 뒤 초안에 반영")
-    p.add_argument("--draft-id", type=int, required=True)
-    p.add_argument("--file", required=True)
-    p.set_defaults(func=cmd_update_draft)
-
-    p = sub.add_parser("approve-draft", help="로컬 검수 미통과/미연결 원고를 사람이 검수 승인")
-    p.add_argument("--draft-id", type=int, required=True)
-    p.add_argument("--note", required=True)
-    p.set_defaults(func=cmd_approve_draft)
-
-    p = sub.add_parser("render", help="카드뉴스 PNG 생성")
-    p.add_argument("--draft-id", type=int, required=True)
-    p.set_defaults(func=cmd_render)
-    return parser
-
-
-def main() -> None:
-    parser = build_parser()
-    args = parser.parse_args()
-    try:
-        args.func(args)
-    except KeyboardInterrupt:
-        print("사용자에 의해 중단되었습니다.", file=sys.stderr)
-        raise SystemExit(130)
-    except Exception as exc:
-        print(f"오류: {exc}", file=sys.stderr)
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    main()
