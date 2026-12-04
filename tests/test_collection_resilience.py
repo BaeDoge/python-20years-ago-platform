@@ -58,7 +58,7 @@ def test_collection_saves_archive_results_when_commons_fails(tmp_path, monkeypat
         def __init__(self, user_agent):
             pass
 
-        def search(self, query, limit):
+        def search(self, query, limit, category="unknown"):
             raise TimeoutError("commons timed out")
 
     monkeypatch.setattr(cli, "InternetArchiveCollector", WorkingArchive)
