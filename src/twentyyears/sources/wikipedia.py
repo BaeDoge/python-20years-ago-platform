@@ -42,6 +42,7 @@ CATEGORY_PAGES: dict[str, tuple[str, ...]] = {
     ),
     "sports": (
         "December_2006_in_sports",
+        "2006_in_South_Korean_football",
         "2006_in_sports",
         "December_4",
     ),
@@ -114,10 +115,58 @@ def _parse_date(value: str, current_month: int | None, target_year: int) -> date
     return None
 
 
+def _parse_period_range(value: str, target_year: int) -> tuple[date, date] | None:
+    """Parse inclusive ranges such as '1–4 March' or 'March 1–4'."""
+    text = _strip_markup(value).strip().replace("–", "-").replace("—", "-")
+    patterns = (
+        r"(?P<start>\d{1,2})\s*[-/]\s*(?P<end>\d{1,2})\s+(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+(?P<year>\d{4}))?",
+        r"(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)\s+(?P<start>\d{1,2})\s*[-/]\s*(?P<end>\d{1,2})(?:,?\s*(?P<year>\d{4}))?",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.I)
+        if not match:
+            continue
+        values = match.groupdict()
+        year = int(values.get("year") or target_year)
+        month = _month_number(values["month"])
+        if year != target_year or month is None:
+            return None
+        try:
+            start = date(year, month, int(values["start"]))
+            end = date(year, month, int(values["end"]))
+        except ValueError:
+            return None
+        if end < start:
+            return None
+        return start, end
+    return None
+
+
+def _looks_like_event(summary: str, method: str) -> bool:
+    """Discard outline labels while retaining factual sentences and results."""
+    text = clean_text(summary)
+    if len(text) < 22:
+        return False
+    if method == "month_period_bullet":
+        return True
+    if re.search(r"\d", text):
+        return True
+    if re.search(
+        r"\b(?:is|was|were|becomes|became|announces|announced|opens|opened|dies|died|"
+        r"wins|won|defeats|defeated|founded|released|launches|launched|appointed|"
+        r"resigns|resigned|signs|signed|starts|started|ends|ended|survives|"
+        r"survived|suspends|suspended|completes|completed|sets|set)\b",
+        text,
+        flags=re.I,
+    ):
+        return True
+    return len(text) >= 100
+
+
 def _event_text(value: str) -> tuple[str, str]:
     text = _strip_markup(value)
     text = re.sub(r"^[*#;:|!\s]+", "", text)
-    text = re.sub(r"^(?:19|20)\d{2}\s*[-–—:]\s*", "", text)
+    text = re.sub(r"^(?:19|20)\d{2}\s*[-–—:]?\s+", "", text)
     text = re.sub(
         r"^(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:,?\s+\d{4})?\s*[-–—:]\s*",
         "",
@@ -167,6 +216,9 @@ def _page_records(
         summary = clean_text(summary)
         if not title or len(title) < 3 or not summary:
             return
+        if method in {"on_this_day", "dated_heading", "dated_bullet", "month_period_bullet"}:
+            if not _looks_like_event(summary, method):
+                return
         if event_day and event_day != target:
             return
         if period_start and period_end and not (period_start <= target <= period_end):
@@ -177,7 +229,7 @@ def _page_records(
         seen.add(identity)
         exact = event_day is not None
         records.append({
-            "fingerprint": fingerprint("WIKIPEDIA", category, page_title, target_date, identity),
+            "fingerprint": fingerprint("WIKIPEDIA", category, target_date, identity),
             "category": category,
             "title": title[:180],
             "summary": summary[:1200],
@@ -318,6 +370,26 @@ def _page_records(
         if match and _parse_date(match.group(1), current_month, year) == target:
             title, summary = _event_text(match.group(2))
             add_record(title, summary, event_day=target, method="dated_bullet", original_line=stripped)
+            continue
+
+        # Country-year pages also contain date ranges such as "1-4 March".
+        range_match = re.match(
+            r"^[*#]+\s*((?:\d{1,2}\s*[-–—/]\s*\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+\d{4})?|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}\s*[-–—/]\s*\d{1,2}(?:,?\s*\d{4})?))\s*[:–—-]\s*(.+)$",
+            stripped,
+            flags=re.I,
+        )
+        if range_match:
+            date_range = _parse_period_range(range_match.group(1), year)
+            if date_range and date_range[0] <= target <= date_range[1]:
+                title, summary = _event_text(range_match.group(2))
+                add_record(
+                    title,
+                    summary,
+                    period_start=date_range[0],
+                    period_end=date_range[1],
+                    method="month_period_bullet",
+                    original_line=stripped,
+                )
             continue
 
         # Country-year summaries commonly contain month-only bullet events.
