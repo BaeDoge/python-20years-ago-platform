@@ -75,7 +75,10 @@ class CommonsCollector:
         self.session.headers.update({"User-Agent": user_agent})
         self.session.verify = ssl_verify()
 
-    def search(\n        self, query: str, limit: int = 20, category: str = "unknown",\n        related_record_id: int | None = None,\n    ) -> list[dict[str, Any]]:
+    def search(
+        self, query: str, limit: int = 20, category: str = "unknown",
+        related_record_id: int | None = None,
+    ) -> list[dict[str, Any]]:
         params = {
             "action": "query",
             "generator": "search",
