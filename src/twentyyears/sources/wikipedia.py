@@ -76,9 +76,11 @@ def _month_number(value: str) -> int | None:
 def _parse_date(value: str, current_month: int | None, target_year: int) -> date | None:
     text = _strip_markup(value).strip().replace("–", "-").replace("—", "-")
     text = re.sub(r"\([^)]*\)", "", text).strip()
+    # Prefer day-month-year before month-day so the day parser does not read
+    # the first two digits of a trailing year (e.g. "4 December 2006" as Dec 20).
     candidates = [
-        r"(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(?P<year>\d{4}))?",
         r"(?P<day>\d{1,2})(?:st|nd|rd|th)?\s+(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+(?P<year>\d{4}))?",
+        r"(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(?P<year>\d{4}))?",
         r"(?P<year>\d{4})[-/](?P<num_month>\d{1,2})[-/](?P<day>\d{1,2})",
     ]
     for pattern in candidates:
@@ -147,7 +149,7 @@ def _looks_like_event(summary: str, method: str) -> bool:
     if re.search(
         r"\b(?:is|was|were|becomes|became|announces|announced|opens|opened|dies|died|"
         r"wins|won|defeats|defeated|founded|released|launches|launched|appointed|"
-        r"resigns|resigned|signs|signed|starts|started|ends|ended|survives|win|wins|won|"
+        r"resigns|resigned|signs|signed|starts|started|ends|ended|survives|win|wins|won|happens|happened|occurred|occurs|"
         r"survived|suspends|suspended|completes|completed|sets|set)\b",
         text,
         flags=re.I,
