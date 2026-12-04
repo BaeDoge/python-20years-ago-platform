@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import requests
+import json
 from typing import Any
+
+import requests
 
 from .config import Settings
 from .utils import parse_json_response
@@ -32,24 +34,54 @@ class LLMClient:
         data = payload.get("data", [])
         return [str(item.get("id")) for item in data if isinstance(item, dict) and item.get("id")]
 
+    @staticmethod
+    def _content_text(content: Any) -> str:
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            return "\n".join(
+                str(item.get("text", "")).strip()
+                for item in content
+                if isinstance(item, dict) and item.get("text")
+            ).strip()
+        return ""
+
     def probe_chat(self) -> dict[str, Any]:
-        """Verify the actual inference route, independently of /models catalog auth."""
+        """Check that the configured model returns usable assistant content."""
         response = self.session.post(
             f"{self.base_url}/chat/completions",
             json={
                 "model": self.model,
                 "temperature": 0,
-                "max_tokens": 2,
+                "max_tokens": 32,
+                "stream": False,
                 "messages": [
-                    {"role": "user", "content": "Reply with OK only."}
+                    {
+                        "role": "system",
+                        "content": "You are checking an API connection. Reply with exactly OK and nothing else.",
+                    },
+                    {"role": "user", "content": "Reply exactly OK."},
                 ],
             },
             timeout=min(self.timeout, 60),
         )
         response.raise_for_status()
         payload = response.json()
-        if not isinstance(payload, dict) or not payload.get("choices"):
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
             raise RuntimeError(f"추론 API 응답에 choices가 없습니다: {payload}")
+
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        message = choice.get("message") or {}
+        content = self._content_text(message.get("content"))
+        if not content:
+            finish_reason = choice.get("finish_reason")
+            message_keys = ", ".join(sorted(message.keys())) if isinstance(message, dict) else "none"
+            raise RuntimeError(
+                "HTTP 요청은 성공했지만 assistant content가 비어 있습니다. "
+                f"finish_reason={finish_reason!r}, message_keys={message_keys}. "
+                "Combo가 빈 응답을 반환하거나 reasoning만 출력했을 수 있습니다."
+            )
         return payload
 
     def chat_json(self, system_prompt: str, user_payload: dict[str, Any]) -> dict[str, Any]:
@@ -57,9 +89,10 @@ class LLMClient:
         body = {
             "model": self.model,
             "temperature": 0.25,
+            "stream": False,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": __import__("json").dumps(user_payload, ensure_ascii=False)},
+                {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
             ],
         }
         response = self.session.post(url, json=body, timeout=self.timeout)
@@ -69,6 +102,11 @@ class LLMClient:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise RuntimeError(f"LLM 응답 형식이 예상과 다릅니다: {data}") from exc
-        if isinstance(content, list):
-            content = "\n".join(str(x.get("text", "")) for x in content if isinstance(x, dict))
-        return parse_json_response(str(content))
+        text = self._content_text(content)
+        if not text:
+            choice = (data.get("choices") or [{}])[0]
+            raise RuntimeError(
+                "LLM이 비어 있는 응답을 반환했습니다. "
+                f"finish_reason={choice.get('finish_reason')!r}, response={data}"
+            )
+        return parse_json_response(text)
