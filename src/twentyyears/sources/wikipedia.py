@@ -226,7 +226,7 @@ def _page_records(
             "category": category,
             "title": title[:180],
             "summary": summary[:1200],
-            "publisher": "Wikipedia community",
+            "publisher": f"Wikipedia: {page_title.replace('_', ' ')}",
             "source_name": "WIKIPEDIA",
             "source_url": source_url,
             "published_at": None,
