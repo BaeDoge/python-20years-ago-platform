@@ -112,10 +112,12 @@ class CommonsCollector:
             artist = _meta(ext, "Artist")
             credit = _meta(ext, "Credit")
             description = _meta(ext, "ImageDescription")
-            image_taken_at = _meta(ext, "DateTimeOriginal") or _meta(ext, "DateTime")
+            # Use only EXIF DateTimeOriginal as a capture-date candidate.
+            # Generic DateTime can be a file-modification/export timestamp.
+            image_taken_at = _meta(ext, "DateTimeOriginal")
             if not image_taken_at:
                 for meta_item in info.get("metadata", []) or []:
-                    if meta_item.get("name") in {"DateTimeOriginal", "DateTime"}:
+                    if meta_item.get("name") == "DateTimeOriginal":
                         image_taken_at = clean_text(meta_item.get("value"))
                         if image_taken_at:
                             break
