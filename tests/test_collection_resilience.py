@@ -50,6 +50,8 @@ def test_collection_saves_archive_results_when_commons_fails(tmp_path, monkeypat
                 "source_name": "INTERNET_ARCHIVE",
                 "source_url": "https://archive.org/details/sample",
                 "date_accuracy": "UNKNOWN",
+                "tags_json": "[]",
+                "raw_json": "{}",
             }]
 
     class BrokenCommons:
