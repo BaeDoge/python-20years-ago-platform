@@ -64,15 +64,17 @@ def test_ssl_verification_can_be_disabled_explicitly(monkeypatch):
 
 
 def test_insecure_ssl_warning_is_not_repeated_for_each_collector(monkeypatch):
+    import warnings
     import twentyyears.network as network
 
     monkeypatch.setattr(network, "_INSECURE_SSL_WARNING_EMITTED", False)
     monkeypatch.setenv("SOURCE_SSL_VERIFY", "false")
     with pytest.warns(RuntimeWarning):
         CommonsCollector("test-agent")
-    with pytest.warns(None) as captured:
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
         InternetArchiveCollector("test-agent")
-    assert len(captured) == 0
+    assert not captured
 
 
 def test_invalid_ssl_verification_value_fails_closed(monkeypatch):
