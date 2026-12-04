@@ -35,36 +35,24 @@ def _db() -> tuple[Database, object]:
     return db, settings
 
 
-def _image_date_matches_target(value: object, target_date: str) -> bool:
-    """Require an image timestamp whose calendar date matches the card date."""
-    date_text = str(value or "").strip()[:10].replace(":", "-").replace("/", "-")
-    return date_text == target_date
-
-
 AUTO_SEARCH_TERMS = {
     "history": {
         "archive": '"South Korea" OR Seoul OR Korea OR "historical event"',
-        "commons": "South Korea 2006 history event",
     },
     "music": {
         "archive": '"Korean music" OR K-pop OR singer OR album',
-        "commons": "South Korea 2006 singer music concert",
     },
     "entertainment": {
         "archive": '"Korean television" OR drama OR film OR actor',
-        "commons": "South Korea 2006 television drama film",
     },
     "sports": {
         "archive": '"South Korea sports" OR football OR baseball OR athlete',
-        "commons": "South Korea 2006 football baseball sports",
     },
     "technology": {
         "archive": '"South Korea technology" OR mobile phone OR internet OR computer',
-        "commons": "South Korea 2006 mobile phone computer technology",
     },
     "lifestyle": {
         "archive": '"South Korea culture" OR fashion OR food OR Seoul',
-        "commons": "South Korea 2006 street fashion daily life",
     },
 }
 
@@ -76,19 +64,12 @@ def collect_category_sources(
     categories: list[str],
     *,
     archive_limit: int = 15,
-    image_limit: int = 2,
-) -> tuple[int, int, int, list[str]]:
-    """Collect dated text records first, then search images for discovered topics.
-
-    Generic country/year image searches are intentionally not used. Commons is
-    an image repository, not an event/news source, so image queries are derived
-    from the titles of records returned by the chronology collector.
-    """
+) -> tuple[int, int, list[str]]:
+    """Collect candidate text records only. Do not search images before date review."""
     year = int(target_date[:4])
     jobs: dict[Any, tuple[str, str]] = {}
     archive_count = 0
     text_count = 0
-    image_count = 0
     failures: list[str] = []
 
     def search_wikipedia(category: str) -> list[dict[str, Any]]:
@@ -100,12 +81,11 @@ def collect_category_sources(
         return collector.search(query, year, archive_limit, category)
 
     archive_enabled = internet_archive_enabled()
-    print("분야별 연대기 텍스트 자료를 먼저 수집합니다. 이미지 검색은 발견된 주제에 대해서만 실행합니다.")
+    print("분야별 날짜 연대기 텍스트를 수집합니다. 날짜 검수 전에는 이미지를 검색하지 않습니다.")
     if not archive_enabled:
         print("Internet Archive: .env의 ENABLE_INTERNET_ARCHIVE=false 설정으로 검색을 건너뜁니다.")
 
-    # Wikimedia recommends low concurrency for automated clients; keep all
-    # chronology/archive requests at three workers or fewer.
+    # Keep automated Wikimedia traffic at three concurrent requests or fewer.
     with ThreadPoolExecutor(max_workers=3) as executor:
         for category in categories:
             jobs[executor.submit(search_wikipedia, category)] = (category, "wikipedia")
@@ -120,7 +100,7 @@ def collect_category_sources(
                 if source == "wikipedia":
                     inserted = sum(1 for item in items if db.insert_record(item))
                     text_count += inserted
-                    print(f"[{category}] Wikipedia 연대기: 날짜 일치 후보 {len(items)}개 / 신규 저장 {inserted}개")
+                    print(f"[{category}] Wikipedia 연대기: 날짜 후보 {len(items)}개 / 신규 저장 {inserted}개")
                 else:
                     inserted = sum(1 for item in items if db.insert_record(item))
                     archive_count += inserted
@@ -132,27 +112,52 @@ def collect_category_sources(
                 print(message)
 
     db.conn.commit()
+    return archive_count, text_count, failures
 
-    # Search Commons only for specific, dated topics discovered above.
-    # A record link is stored with each image so unrelated images cannot leak
-    # into a different card or category.
+
+def collect_topic_images(
+    db: Database,
+    settings: object,
+    target_date: str,
+    categories: list[str],
+    *,
+    per_category_limit: int = 3,
+    image_limit: int = 2,
+) -> tuple[int, list[str]]:
+    """Search Commons only after independent LLM date review approves source records."""
+    image_count = 0
+    failures: list[str] = []
+
     for category in categories:
-        topic_rows = db.rows(
-            """SELECT id, title, summary FROM records
-               WHERE category=? AND source_name='WIKIPEDIA'
-                 AND (
-                    event_date=?
-                    OR (period_start IS NOT NULL AND period_end IS NOT NULL
-                        AND period_start<=? AND period_end>=?)
-                 )
-               ORDER BY id DESC LIMIT 3""",
-            (category, target_date, target_date, target_date),
+        topics = db.rows(
+            """SELECT id, title, summary, date_accuracy
+               FROM records
+               WHERE category=? AND (
+                   (date_accuracy='EXACT' AND event_date=?) OR
+                   (date_accuracy='PERIOD' AND period_start IS NOT NULL AND period_end IS NOT NULL
+                       AND period_start<=? AND period_end>=?) OR
+                   (date_accuracy='YEAR_ONLY' AND (
+                       substr(event_date,1,4)=substr(?,1,4)
+                       OR substr(published_at,1,4)=substr(?,1,4)
+                   ))
+               )
+               ORDER BY CASE date_accuracy WHEN 'EXACT' THEN 0 WHEN 'PERIOD' THEN 1 ELSE 2 END, id DESC
+               LIMIT ?""",
+            (category, target_date, target_date, target_date, target_date, target_date, per_category_limit),
         )
-        for topic in topic_rows:
-            topic_title = str(topic["title"] or "").strip()
-            if not topic_title:
+        if not topics:
+            print(f"[{category}] 날짜 검수를 통과한 주제가 없어 이미지 검색을 건너뜁니다.")
+            continue
+
+        for topic in topics:
+            title = str(topic["title"] or "").strip()
+            summary = str(topic["summary"] or "").strip()
+            if not title:
                 continue
-            query = f'"{topic_title[:100]}"'
+            # Search using the named subject rather than broad "Korea + year" terms.
+            query = f'"{title[:90]}"'
+            if summary and summary.lower() not in title.lower():
+                query += f" {summary[:100]}"
             try:
                 collector = CommonsCollector(settings.commons_user_agent)
                 items = collector.search(
@@ -164,16 +169,16 @@ def collect_category_sources(
                 inserted = sum(1 for item in items if db.insert_image(item))
                 image_count += inserted
                 print(
-                    f"[{category}] 주제 이미지 검색: {topic_title[:55]} "
+                    f"[{category}] 검수 통과 주제 이미지: {title[:50]} "
                     f"/ 검색 {len(items)}개 / 신규 저장 {inserted}개"
                 )
             except Exception as exc:
-                message = f"[{category}] 주제 이미지 검색 실패({topic_title[:40]}): {type(exc).__name__}: {exc}"
+                message = f"[{category}] 주제 이미지 검색 실패({title[:40]}): {type(exc).__name__}: {exc}"
                 failures.append(message)
                 print(message)
 
     db.conn.commit()
-    return archive_count, text_count, image_count, failures
+    return image_count, failures
 
 
 def cmd_check_llm(args: argparse.Namespace) -> None:
@@ -520,13 +525,12 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     categories = list(CATEGORIES) if args.category == "all" else [normalize_category(args.category)]
     print(f"자동 제작 시작: 기준일={target_date} | 분야={', '.join(categories)}")
 
-    archive_count, text_count, image_count, collection_failures = collect_category_sources(
+    archive_count, text_count, collection_failures = collect_category_sources(
         db, settings, target_date, categories
     )
     print(
-        f"온라인 수집 결과: Wikipedia 텍스트 신규 {text_count}개 / "
-        f"Internet Archive 신규 {archive_count}개 / 주제 연결 이미지 신규 {image_count}개 / "
-        f"소스 오류 {len(collection_failures)}건"
+        f"텍스트 수집 결과: Wikipedia 신규 {text_count}개 / "
+        f"Internet Archive 신규 {archive_count}개 / 소스 오류 {len(collection_failures)}건"
     )
 
     # Import data/inbox/<category>.csv automatically when present.
@@ -540,6 +544,9 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
             print(f"[{category}] CSV 신규 자료 {added}개")
 
     verified, held = _batch_verify_pending(db, settings, target_date, categories)
+    image_count, image_failures = collect_topic_images(db, settings, target_date, categories)
+    collection_failures.extend(image_failures)
+    print(f"날짜 검수 통과 주제의 Commons 이미지 신규 {image_count}개")
 
     # Download only licensed images connected to a record that passed date triage.
     # The image is topical/illustrative; its capture date is not assumed to be the event date.
