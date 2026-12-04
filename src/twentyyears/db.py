@@ -139,13 +139,17 @@ class Database:
         inserted = cur.rowcount > 0
         enriched = False
         category = str(item.get("category") or "unknown")
-        if not inserted and category != "unknown":
-            # Older databases contain image rows without category metadata.
-            # Enrich only unknown rows; never overwrite an established category.
+        related_record_id = item.get("related_record_id")
+        if not inserted and (category != "unknown" or related_record_id is not None):
+            # Enrich legacy rows only where metadata is missing. Never replace
+            # an established category or a previously assigned topic relation.
             update = self.conn.execute(
-                """UPDATE image_assets SET category=?
-                   WHERE fingerprint=? AND category='unknown'""",
-                (category, item.get("fingerprint")),
+                """UPDATE image_assets
+                   SET category=CASE WHEN category='unknown' THEN ? ELSE category END,
+                       related_record_id=COALESCE(related_record_id, ?)
+                   WHERE fingerprint=?
+                     AND (category='unknown' OR (related_record_id IS NULL AND ? IS NOT NULL))""",
+                (category, related_record_id, item.get("fingerprint"), related_record_id),
             )
             enriched = update.rowcount > 0
         self.conn.commit()
