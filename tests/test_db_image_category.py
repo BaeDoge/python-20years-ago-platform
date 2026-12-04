@@ -3,7 +3,7 @@ import sqlite3
 from twentyyears.db import Database
 
 
-def test_initialize_adds_category_column_to_existing_image_table(tmp_path):
+def test_initialize_adds_category_and_topic_columns_to_legacy_image_table(tmp_path):
     db_path = tmp_path / "legacy.db"
     conn = sqlite3.connect(db_path)
     conn.execute(
@@ -41,21 +41,22 @@ def test_initialize_adds_category_column_to_existing_image_table(tmp_path):
 
     columns = {row["name"] for row in db.conn.execute("PRAGMA table_info(image_assets)")}
     assert "category" in columns
+    assert "related_record_id" in columns
     db.close()
 
 
-def test_new_image_table_includes_category_by_default(tmp_path):
+def test_new_image_table_includes_category_and_topic_columns(tmp_path):
     db = Database(tmp_path / "new.db")
     db.initialize()
 
     columns = {row["name"] for row in db.conn.execute("PRAGMA table_info(image_assets)")}
     assert "category" in columns
+    assert "related_record_id" in columns
 
     db.close()
 
 
-
-def test_duplicate_image_enriches_unknown_category_without_overwriting_known_category(tmp_path):
+def test_duplicate_image_enriches_missing_category_and_topic_without_overwriting(tmp_path):
     db = Database(tmp_path / "enrich.db")
     db.initialize()
 
@@ -64,6 +65,7 @@ def test_duplicate_image_enriches_unknown_category_without_overwriting_known_cat
         "title": "Legacy Commons image",
         "source_name": "WIKIMEDIA_COMMONS",
         "category": "unknown",
+        "related_record_id": None,
         "source_page_url": "https://commons.wikimedia.org/wiki/File:Legacy.jpg",
         "image_url": "https://upload.wikimedia.org/legacy.jpg",
         "license_allowed": 1,
@@ -73,17 +75,21 @@ def test_duplicate_image_enriches_unknown_category_without_overwriting_known_cat
     }
     assert db.insert_image(legacy) is True
 
-    rediscovered = dict(legacy, category="history")
+    rediscovered = dict(legacy, category="history", related_record_id=37)
     assert db.insert_image(rediscovered) is True
-    assert db.rows(
-        "SELECT category FROM image_assets WHERE fingerprint=?",
+    row = db.rows(
+        "SELECT category, related_record_id FROM image_assets WHERE fingerprint=?",
         ("legacy-commons-item",),
-    )[0]["category"] == "history"
+    )[0]
+    assert row["category"] == "history"
+    assert row["related_record_id"] == 37
 
-    conflicting = dict(legacy, category="sports")
+    conflicting = dict(legacy, category="sports", related_record_id=99)
     assert db.insert_image(conflicting) is False
-    assert db.rows(
-        "SELECT category FROM image_assets WHERE fingerprint=?",
+    row = db.rows(
+        "SELECT category, related_record_id FROM image_assets WHERE fingerprint=?",
         ("legacy-commons-item",),
-    )[0]["category"] == "history"
+    )[0]
+    assert row["category"] == "history"
+    assert row["related_record_id"] == 37
     db.close()

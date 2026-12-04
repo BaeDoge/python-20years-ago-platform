@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import os
 import warnings
+from threading import Lock
+
+_INSECURE_SSL_WARNING_EMITTED = False
+_INSECURE_SSL_WARNING_LOCK = Lock()
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -17,21 +21,25 @@ def _positive_int(name: str, default: int) -> int:
 
 def ssl_verify() -> bool:
     """Return whether external source TLS certificate verification is enabled."""
+    global _INSECURE_SSL_WARNING_EMITTED
     raw = os.getenv("SOURCE_SSL_VERIFY", "true").strip().lower()
     if raw in {"0", "false", "no", "off"}:
-        # The application emits one explicit warning; suppress urllib3's repeated
-        # per-request warning to keep parallel collection logs readable.
+        # Keep one explicit warning per process; urllib3's per-request warning
+        # is suppressed only after the user opts into this insecure mode.
         try:
             import urllib3
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         except ImportError:
             pass
-        warnings.warn(
-            "SOURCE_SSL_VERIFY=false: TLS server certificates and hostnames are NOT verified. "
-            "Use only on a trusted network; HTTPS traffic may be intercepted.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+        with _INSECURE_SSL_WARNING_LOCK:
+            if not _INSECURE_SSL_WARNING_EMITTED:
+                warnings.warn(
+                    "SOURCE_SSL_VERIFY=false: TLS server certificates and hostnames are NOT verified. "
+                    "Use only on a trusted network; HTTPS traffic may be intercepted.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                _INSECURE_SSL_WARNING_EMITTED = True
         return False
     if raw in {"1", "true", "yes", "on", ""}:
         return True
