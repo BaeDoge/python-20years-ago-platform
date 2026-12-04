@@ -135,7 +135,7 @@ def test_topic_images_are_searched_and_persisted_only_after_date_review(tmp_path
     assert image_count == 1
     assert failures == []
     assert TopicCommons.calls == [
-        ('"A dated historical event" A notable event happened on the target date.', 2, "history", record_id)
+        ("dated historical event notable happened target", 2, "history", record_id)
     ]
     row = db.rows(
         "SELECT category, related_record_id FROM image_assets WHERE fingerprint=?",
@@ -200,3 +200,11 @@ def test_archive_can_be_skipped_and_no_images_are_searched_without_text_records(
     assert failures == []
     assert image_failures == []
     db.close()
+
+
+
+def test_topic_image_query_uses_subject_terms_not_stop_words():
+    assert cli._topic_image_query(
+        "South Korea 3–1 Malaysia in men's team semifinals",
+        "Badminton at the Asian Games 2006",
+    ) == "South Korea 3 1 Malaysia men's team semifinals"
