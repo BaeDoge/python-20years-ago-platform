@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import requests
 
+from ..network import image_timeout, source_timeout, ssl_verify
 from ..utils import clean_text, fingerprint, json_text
 
 API_URL = "https://commons.wikimedia.org/w/api.php"
@@ -41,6 +41,7 @@ class CommonsCollector:
     def __init__(self, user_agent: str):
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": user_agent})
+        self.session.verify = ssl_verify()
 
     def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         params = {
@@ -55,7 +56,7 @@ class CommonsCollector:
             "format": "json",
             "formatversion": 2,
         }
-        response = self.session.get(API_URL, params=params, timeout=(5, 18))
+        response = self.session.get(API_URL, params=params, timeout=source_timeout())
         response.raise_for_status()
         payload = response.json()
         pages = payload.get("query", {}).get("pages", [])
@@ -113,9 +114,9 @@ class CommonsCollector:
 
     def download(self, asset: dict[str, Any], destination_dir: Path) -> Path:
         if not asset.get("license_allowed"):
-            raise ValueError("라이선스 자동 허용 대상으로 확인되지 않아 다운로드하지 않습니다.")
+            raise ValueError("라이선스 메타데이터가 자동 허용 대상으로 확인되지 않아 다운로드하지 않습니다.")
         destination_dir.mkdir(parents=True, exist_ok=True)
-        response = self.session.get(asset["image_url"], timeout=(5, 40), stream=True)
+        response = self.session.get(asset["image_url"], timeout=image_timeout(), stream=True)
         response.raise_for_status()
         content_type = response.headers.get("Content-Type", "").lower()
         if not content_type.startswith("image/"):

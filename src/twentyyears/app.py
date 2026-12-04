@@ -7,14 +7,15 @@ from pathlib import Path
 from .categories import CATEGORIES
 from .cli import build_parser, default_target_date
 from .dates import normalize_date
+from .source_diagnostics import run_source_diagnostics
 
 
 BANNER = r"""
  __   __  _____  _____                 _
  \ \ / / | ____|| ____|__ _ _ __ ___  | |__   ___  _ __
-  \ V /  |  _|  |  _| / _\` | '__/ _ \\ | '_ \\ / _ \\| '__|
+  \ V /  |  _|  |  _| / _\` | '__/ _ \ | '_ \ / _ \| '__|
    | |   | |___ | |__| (_| | | |  __/ | |_) | (_) | |
-   |_|   |_____||_____\\__,_|_|  \\___| |_.__/ \\___/|_|
+   |_|   |_____||_____\__,_|_|  \___| |_.__/ \___/|_|
                     20년 전, 그 시절
 """
 
@@ -102,6 +103,7 @@ def _print_menu(target_date: str) -> None:
     print("  2. 자료 수집 (Internet Archive + Wikimedia Commons)")
     print("  3. 최종 카드뉴스 폴더 열기")
     print("  4. OmniRoute 모델 연결 점검")
+    print("  5. 외부 자료 소스 연결 진단 (인증서 / 프록시 / 방화벽)")
     print("  0. 종료")
 
 
@@ -145,8 +147,11 @@ def run_interactive() -> None:
                 input("\n계속하려면 Enter를 누르세요...")
             elif choice == "4":
                 _run(["check-llm"])
+            elif choice == "5":
+                run_source_diagnostics()
+                input("\n메뉴로 돌아가려면 Enter를 누르세요...")
             else:
-                print("0~4 중 하나를 선택해 주세요.")
+                print("0~5 중 하나를 선택해 주세요.")
         except (KeyboardInterrupt, EOFError):
             print("\n프로그램을 종료합니다.")
             return

@@ -6,6 +6,7 @@ from urllib.parse import quote
 import requests
 
 from ..dates import normalize_date
+from ..network import source_timeout, ssl_verify
 from ..utils import clean_text, fingerprint, json_text
 
 API_URL = "https://archive.org/advancedsearch.php"
@@ -23,6 +24,7 @@ class InternetArchiveCollector:
     def __init__(self, user_agent: str):
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": user_agent})
+        self.session.verify = ssl_verify()
 
     def search(self, query: str, year: int | None = None, rows: int = 50, category: str = "history") -> list[dict[str, Any]]:
         lucene_query = f"({query})"
@@ -36,7 +38,7 @@ class InternetArchiveCollector:
             "output": "json",
             "sort[]": "publicdate desc",
         }
-        response = self.session.get(API_URL, params=params, timeout=(5, 18))
+        response = self.session.get(API_URL, params=params, timeout=source_timeout())
         response.raise_for_status()
         payload = response.json()
         docs = payload.get("response", {}).get("docs", [])
