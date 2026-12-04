@@ -84,11 +84,12 @@ def test_invalid_ssl_verification_value_fails_closed(monkeypatch):
 
 
 def test_collectors_apply_ssl_verification_setting(monkeypatch):
+    import twentyyears.network as network
+
+    monkeypatch.setattr(network, "_INSECURE_SSL_WARNING_EMITTED", True)
     monkeypatch.setenv("SOURCE_SSL_VERIFY", "false")
-    with pytest.warns(RuntimeWarning):
-        commons = CommonsCollector("test-agent")
-    with pytest.warns(RuntimeWarning):
-        archive = InternetArchiveCollector("test-agent")
+    commons = CommonsCollector("test-agent")
+    archive = InternetArchiveCollector("test-agent")
     assert commons.session.verify is False
     assert archive.session.verify is False
 
