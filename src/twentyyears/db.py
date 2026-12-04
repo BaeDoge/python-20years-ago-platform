@@ -128,8 +128,20 @@ class Database:
             f"INSERT OR IGNORE INTO image_assets ({','.join(keys)}) VALUES ({','.join('?' for _ in keys)})",
             [item.get(k) for k in keys],
         )
+        inserted = cur.rowcount > 0
+        enriched = False
+        category = str(item.get("category") or "unknown")
+        if not inserted and category != "unknown":
+            # Older databases contain image rows without category metadata.
+            # Enrich only unknown rows; never overwrite an established category.
+            update = self.conn.execute(
+                """UPDATE image_assets SET category=?
+                   WHERE fingerprint=? AND category='unknown'""",
+                (category, item.get("fingerprint")),
+            )
+            enriched = update.rowcount > 0
         self.conn.commit()
-        return cur.rowcount > 0
+        return inserted or enriched
 
     def rows(self, query: str, params: tuple = ()) -> list[sqlite3.Row]:
         return list(self.conn.execute(query, params).fetchall())
