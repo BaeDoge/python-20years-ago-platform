@@ -5,6 +5,7 @@ from twentyyears.db import Database
 
 
 def test_collection_continues_to_commons_when_archive_fails(tmp_path, monkeypatch):
+    monkeypatch.delenv("ENABLE_INTERNET_ARCHIVE", raising=False)
     class BrokenArchive:
         def __init__(self, user_agent):
             pass
@@ -38,6 +39,7 @@ def test_collection_continues_to_commons_when_archive_fails(tmp_path, monkeypatc
 
 
 def test_collection_saves_archive_results_when_commons_fails(tmp_path, monkeypatch):
+    monkeypatch.delenv("ENABLE_INTERNET_ARCHIVE", raising=False)
     class WorkingArchive:
         def __init__(self, user_agent):
             pass
@@ -131,7 +133,7 @@ def test_collection_skips_archive_when_disabled(tmp_path, monkeypatch):
     db.close()
 
 
-def test_image_auto_use_requires_exact_target_day(cli_date=None):
+def test_image_auto_use_requires_exact_target_day():
     from twentyyears.cli import _image_date_matches_target
 
     assert _image_date_matches_target("2006-12-04 15:30:00", "2006-12-04")
