@@ -41,7 +41,7 @@ def test_probe_requires_non_empty_assistant_content():
     with pytest.raises(RuntimeError, match="assistant content가 비어"):
         client.probe_chat()
 
-    assert client.session.request_kwargs["json"]["max_tokens"] == 32
+    assert client.session.request_kwargs["json"]["max_tokens"] == 128
 
 
 def test_probe_accepts_non_empty_assistant_content():
