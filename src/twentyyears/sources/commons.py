@@ -75,7 +75,7 @@ class CommonsCollector:
         self.session.headers.update({"User-Agent": user_agent})
         self.session.verify = ssl_verify()
 
-    def search(self, query: str, limit: int = 20, category: str = "unknown") -> list[dict[str, Any]]:
+    def search(\n        self, query: str, limit: int = 20, category: str = "unknown",\n        related_record_id: int | None = None,\n    ) -> list[dict[str, Any]]:
         params = {
             "action": "query",
             "generator": "search",
@@ -129,6 +129,7 @@ class CommonsCollector:
                 "description": description[:800],
                 "source_name": "WIKIMEDIA_COMMONS",
                 "category": category,
+                "related_record_id": related_record_id,
                 "source_page_url": source_page_url,
                 "image_url": image_url,
                 "local_path": None,
@@ -147,6 +148,7 @@ class CommonsCollector:
                     "title": page.get("title"),
                     "query": query,
                     "category": category,
+                    "related_record_id": related_record_id,
                     "thumburl": info.get("thumburl"),
                     "original_url": original_url,
                     "extmetadata": ext,
