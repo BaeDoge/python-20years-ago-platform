@@ -182,3 +182,86 @@ def review_draft(client: LLMClient, target_date: str, category: str, records: li
     if not isinstance(result.get("findings", []), list):
         raise ValueError("로컬 검수 결과 findings는 배열이어야 합니다.")
     return result
+
+
+RECORD_TRIAGE_PROMPT = """너는 20years-ago의 자료 날짜 분류 검수자다.
+목표 날짜와 제공된 원본 메타데이터만 사용해 각 자료의 날짜 범위를 보수적으로 분류한다.
+외부 URL을 실제로 열어 보았다고 주장하지 말고, 제공된 제목·요약·날짜 필드에 없는 사실을 추론하지 않는다.
+
+규칙:
+- EXACT: event_date가 target_date와 일치하고, 제목/요약이 실제 발생·방송·경기·발매 내용을 설명할 때만 선택한다. 게시일만 같은 것은 EXACT가 아니다.
+- PERIOD: period_start와 period_end가 모두 있고 target_date를 포함할 때만 선택한다.
+- YEAR_ONLY: event_date 또는 원본 자료의 명시적 대상 연도가 target_date의 연도와 일치하지만 정확한 하루는 확인할 수 없을 때 선택한다.
+- UNKNOWN: 그 외, 자료 자체가 빈약하거나 연도조차 확인되지 않을 때 선택한다.
+- source_url이 있어도 URL을 열어 확인한 것으로 간주하지 않는다.
+- 판단이 애매하면 UNKNOWN으로 분류한다.
+
+JSON만 반환:
+{"items":[{"id":1,"date_accuracy":"EXACT|PERIOD|YEAR_ONLY|UNKNOWN","reason":"제공된 메타데이터만 근거로 한 짧은 사유"}]}
+입력된 모든 ID를 정확히 한 번씩 반환한다."""
+
+
+def classify_pending_records(client: LLMClient, target_date: str, category: str,
+                             records: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Classify a batch of imported records using only their supplied metadata."""
+    payload = {
+        "target_date": target_date,
+        "target_year": target_date[:4],
+        "category": category,
+        "records": [
+            {key: record.get(key) for key in (
+                "id", "title", "summary", "publisher", "source_name", "source_url",
+                "published_at", "event_date", "period_start", "period_end", "raw_json"
+            )}
+            for record in records
+        ],
+    }
+    result = client.chat_json(RECORD_TRIAGE_PROMPT, payload)
+    items = result.get("items")
+    if not isinstance(items, list):
+        raise ValueError("일괄 날짜 검수 결과에 items 배열이 없습니다.")
+    known_ids = {int(record["id"]) for record in records}
+    decisions: dict[int, dict[str, Any]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            record_id = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        decision = item.get("date_accuracy")
+        if record_id not in known_ids or decision not in {"EXACT", "PERIOD", "YEAR_ONLY", "UNKNOWN"}:
+            continue
+        decisions[record_id] = item
+    return decisions
+
+
+REVISION_PROMPT = """너는 20years-ago의 카드뉴스 전문 편집자다.
+독립 검수자의 지적을 반영해 기존 원고를 수정한다.
+반드시 제공된 source_records만 근거로 사용하고, 새로운 사실·날짜·수치·인명·작품명을 추가하지 않는다.
+검수자가 지적한 오류는 삭제하거나 근거에 맞게 바로잡는다. 근거가 불충분하면 해당 카드를 제거하거나 status를 insufficient_evidence로 바꾼다.
+date_accuracy 규칙, 이미지 라이선스/촬영일 규칙, 카드 텍스트 길이, 5~8장 구조를 지킨다.
+출력은 build_draft와 동일한 JSON 스키마만 반환한다. 마크다운 코드펜스나 해설을 붙이지 않는다."""
+
+
+def revise_draft(client: LLMClient, target_date: str, category: str,
+                 records: list[dict[str, Any]], images: list[dict[str, Any]],
+                 draft: dict[str, Any], review_report: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "target_date": target_date,
+        "category": category,
+        "source_records": records,
+        "licensed_images": [
+            {key: image.get(key) for key in (
+                "id", "title", "description", "source_page_url", "artist",
+                "license_short", "license_url", "local_path", "image_taken_at",
+                "image_date_status"
+            )}
+            for image in images if image.get("license_allowed") and image.get("approved_for_use")
+        ],
+        "previous_draft": draft,
+        "independent_review": review_report,
+    }
+    revised = client.chat_json(REVISION_PROMPT, payload)
+    validate_draft(revised, target_date, category, records, images)
+    return revised

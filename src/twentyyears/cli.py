@@ -5,12 +5,13 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from .categories import CATEGORIES, normalize_category
 from .config import get_settings
 from .dates import twenty_years_before
 from .db import Database
-from .editorial import build_draft, review_draft
+from .editorial import build_draft, classify_pending_records, review_draft, revise_draft
 from .llm import LLMClient
 from .renderer import render_slide
 from .sources.commons import CommonsCollector
@@ -33,17 +34,42 @@ def _db() -> tuple[Database, object]:
 
 def cmd_check_llm(args: argparse.Namespace) -> None:
     settings = get_settings()
-    for profile, label in [("writer", "작성 API"), ("review", "로컬 검수 API")]:
+    all_ok = True
+    for profile, label in [("writer", "작성 모델"), ("review", "검수 모델")]:
         client = LLMClient(settings, profile=profile)
-        print(f"[{label}] endpoint={client.base_url} configured_model={client.model}")
+        print(f"\n[{label}] endpoint={client.base_url} model={client.model}")
         try:
             models = client.list_models()
-            print("  사용 가능한 모델: " + (", ".join(models) if models else "목록이 비어 있습니다"))
-            if client.model not in models and models:
-                print("  안내: .env의 모델명을 위 목록의 ID와 비교하세요. 일부 llama-server는 model 값을 무시할 수 있습니다.")
+            print(f"  모델 목록 조회 성공 ({len(models)}개)")
+            if models and client.model not in models:
+                print("  참고: 설정한 ID가 목록에 없습니다. OmniRoute Combo ID와 철자를 확인하세요.")
         except Exception as exc:
-            print(f"  연결 실패: {exc}")
-
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            if status_code == 401:
+                print("  /v1/models 목록은 401입니다. 모델 목록과 실제 추론 API의 인증 정책은 다를 수 있어 별도로 확인합니다.")
+            else:
+                print(f"  모델 목록 조회 실패: {exc}")
+        try:
+            payload = client.probe_chat()
+            answer = payload.get("choices", [{}])[0].get("message", {}).get("content", "")
+            print(f"  실제 추론 요청 성공: {str(answer)[:80] or '(응답 본문 없음)'}")
+        except Exception as exc:
+            all_ok = False
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            if status_code == 401:
+                if not client.api_key:
+                    print("  연결 실패: API Key가 비어 있습니다. .env의 OMNIROUTE_API_KEY를 설정하세요.")
+                else:
+                    print("  연결 실패: API Key가 거부되었습니다. Dashboard > API Keys에서 활성 키인지, 현재 포트의 OmniRoute 인스턴스 키인지 확인하세요.")
+            elif status_code in {400, 404}:
+                print(f"  인증은 통과했지만 모델 또는 요청 오류입니다: {exc}")
+                print("  .env의 모델 값이 OmniRoute에 등록된 Combo ID와 정확히 같은지 확인하세요.")
+            else:
+                print(f"  실제 추론 요청 실패: {exc}")
+    if all_ok:
+        print("\n작성 및 검수 모델의 실제 추론 연결이 확인되었습니다.")
+    else:
+        print("\n일부 모델의 실제 추론 연결을 확인하지 못했습니다.")
 
 def cmd_target_date(args: argparse.Namespace) -> None:
     print(default_target_date())
@@ -194,7 +220,7 @@ def cmd_download_image(args: argparse.Namespace) -> None:
     print(f"다운로드 완료: {path}")
 
 
-def cmd_draft(args: argparse.Namespace) -> None:
+def cmd_draft(args: argparse.Namespace) -> int | None:
     db, settings = _db()
     target_date = args.target_date or default_target_date()
     category = normalize_category(args.category)
@@ -208,43 +234,194 @@ def cmd_draft(args: argparse.Namespace) -> None:
     )
     if not rows:
         db.close()
-        raise SystemExit("해당 날짜/연도/카테고리에 해당하는 검증 완료(EXACT/PERIOD/YEAR_ONLY) 자료가 없습니다. 먼저 CSV를 가져오세요.")
+        print(f"[{category}] 검증 조건을 통과한 자료가 없어 원고 생성을 건너뜁니다.")
+        return None
     records = [dict(row) for row in rows]
     images = [dict(row) for row in db.rows("SELECT * FROM image_assets WHERE license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL ORDER BY id DESC LIMIT 40")]
     writer = LLMClient(settings, profile="writer")
+    reviewer = LLMClient(settings, profile="review")
     draft = build_draft(writer, target_date, category, records, images)
     if draft.get("status") != "ready":
-        print("자료가 충분하지 않아 초안을 저장하지 않았습니다.")
-        print(json.dumps(draft, ensure_ascii=False, indent=2))
+        print(f"[{category}] 자료가 충분하지 않아 초안을 저장하지 않았습니다.")
         db.close()
-        return
+        return None
 
-    review_report = None
+    review_history: list[dict[str, Any]] = []
     status = "REVIEW_REQUIRED"
-    try:
-        reviewer = LLMClient(settings, profile="review")
-        review_report = review_draft(reviewer, target_date, category, records, images, draft)
-        has_selected_images = any(slide.get("image_asset_id") is not None for slide in draft.get("slides", []))
+    last_report: dict[str, Any] | None = None
+    for round_no in range(1, 4):
+        print(f"[{category}] 독립 검수 {round_no}/3")
+        try:
+            report = review_draft(reviewer, target_date, category, records, images, draft)
+        except Exception as exc:
+            report = {
+                "verdict": "unavailable",
+                "summary": f"검수 모델 호출 실패: {exc}",
+                "findings": [{"severity": "critical", "issue": "검수 모델 응답을 확인할 수 없습니다."}],
+                "date_check": "uncertain", "source_check": "uncertain", "image_check": "uncertain",
+            }
+        report["round"] = round_no
+        review_history.append(report)
+        last_report = report
+        has_images = any(slide.get("image_asset_id") is not None for slide in draft.get("slides", []))
         checks_pass = (
-            review_report.get("date_check") == "pass"
-            and review_report.get("source_check") == "pass"
-            and (not has_selected_images or review_report.get("image_check") == "pass")
+            report.get("date_check") == "pass"
+            and report.get("source_check") == "pass"
+            and (not has_images or report.get("image_check") == "pass")
         )
-        if review_report.get("verdict") == "pass" and checks_pass:
+        if report.get("verdict") == "pass" and checks_pass:
             status = "REVIEWED"
-    except Exception as exc:
-        review_report = {
-            "verdict": "unavailable",
-            "summary": f"로컬 검수 모델에 연결하지 못했습니다: {exc}",
-            "findings": [{"severity": "warning", "issue": "사람이 검수하거나 로컬 검수 엔드포인트를 확인해야 합니다."}],
-            "date_check": "uncertain", "source_check": "uncertain", "image_check": "uncertain",
-        }
-    draft["review_report"] = review_report
+            print(f"[{category}] LLM 상호검수 통과")
+            break
+        if report.get("verdict") in {"reject", "unavailable"} or round_no == 3:
+            print(f"[{category}] 자동 수정 한도 도달 또는 거절 판정. 검수 대기 상태로 보관합니다.")
+            break
+        try:
+            print(f"[{category}] 검수 의견을 작성 모델에 전달해 자동 수정합니다.")
+            draft = revise_draft(writer, target_date, category, records, images, draft, report)
+        except Exception as exc:
+            report["revision_error"] = str(exc)
+            print(f"[{category}] 자동 수정 실패: {exc}")
+            break
+
+    draft["review_history"] = review_history
+    draft["review_report"] = last_report
     title = str(draft.get("title") or f"20년 전 오늘 - {category}")
     draft_id = db.insert_draft(target_date, category, title, draft, settings.llm_model, status=status)
     db.close()
-    print(f"원고 생성 완료: draft_id={draft_id} | status={status}")
-    print(json.dumps(draft, ensure_ascii=False, indent=2))
+    print(f"[{category}] 원고 저장: draft_id={draft_id} | status={status}")
+    return draft_id
+
+
+
+def _batch_verify_pending(db: Database, settings: object, target_date: str, categories: list[str]) -> tuple[int, int]:
+    writer = LLMClient(settings, profile="writer")
+    reviewer = LLMClient(settings, profile="review")
+    approved = 0
+    held = 0
+    if writer.model == reviewer.model:
+        print("주의: 작성/검수 모델 ID가 같습니다. 독립 검수에는 서로 다른 모델을 권장합니다.")
+
+    for category in categories:
+        pending = db.rows(
+            "SELECT * FROM records WHERE category=? AND date_accuracy='PENDING' ORDER BY id LIMIT 100",
+            (category,),
+        )
+        for offset in range(0, len(pending), 20):
+            batch = [dict(row) for row in pending[offset:offset + 20]]
+            first = classify_pending_records(writer, target_date, category, batch)
+            second = classify_pending_records(reviewer, target_date, category, batch)
+            for record in batch:
+                record_id = int(record["id"])
+                a, b = first.get(record_id), second.get(record_id)
+                if not a or not b or a.get("date_accuracy") != b.get("date_accuracy"):
+                    held += 1
+                    continue
+                decision = a["date_accuracy"]
+                source_url = str(record.get("source_url") or "").strip()
+                event_date = str(record.get("event_date") or "")
+                period_start = str(record.get("period_start") or "")
+                period_end = str(record.get("period_end") or "")
+                published_at = str(record.get("published_at") or "")
+                supported = bool(source_url)
+                if decision == "EXACT":
+                    supported = supported and event_date == target_date
+                elif decision == "PERIOD":
+                    supported = supported and bool(period_start and period_end and period_start <= target_date <= period_end)
+                elif decision == "YEAR_ONLY":
+                    supported = supported and (event_date[:4] == target_date[:4] or published_at[:4] == target_date[:4])
+                if not supported:
+                    held += 1
+                    continue
+
+                note = (
+                    "작성/검수 모델의 일괄 메타데이터 분류 합의. "
+                    f"작성 모델: {a.get('reason', '')} / 검수 모델: {b.get('reason', '')}. "
+                    "LLM은 원문 URL을 직접 열지 않았으므로 최종 카드뉴스에서 출처와 표현을 확인해야 함."
+                )
+                db.conn.execute(
+                    """UPDATE records SET date_accuracy=?, verification_note=?, verification_source_url=?
+                       WHERE id=? AND date_accuracy='PENDING'""",
+                    (decision, note, source_url, record_id),
+                )
+                approved += 1
+        db.conn.commit()
+    print(f"일괄 날짜 검수: 모델 합의 {approved}개, 불일치/근거 부족 보류 {held}개")
+    return approved, held
+
+
+def cmd_auto_create(args: argparse.Namespace) -> None:
+    db, settings = _db()
+    target_date = args.target_date or default_target_date()
+    categories = list(CATEGORIES) if args.category == "all" else [normalize_category(args.category)]
+    print(f"자동 제작 시작: 기준일={target_date} | 분야={', '.join(categories)}")
+
+    # Import data/inbox/<category>.csv automatically when present.
+    imported = 0
+    for category in categories:
+        csv_path = settings.data_dir / "inbox" / f"{category}.csv"
+        if csv_path.exists():
+            items = import_csv(csv_path, category)
+            added = sum(1 for item in items if db.insert_record(item))
+            imported += added
+            print(f"[{category}] CSV 신규 자료 {added}개")
+
+    verified, held = _batch_verify_pending(db, settings, target_date, categories)
+
+    # Download and prepare only files that passed the source-code license allowlist.
+    # Their capture date remains unverified and must be visually checked in final cards.
+    collector = CommonsCollector(settings.commons_user_agent)
+    candidates = db.rows(
+        "SELECT * FROM image_assets WHERE license_allowed=1 AND approved_for_use=0 ORDER BY id DESC LIMIT 30"
+    )
+    downloaded = 0
+    for image_row in candidates:
+        image = dict(image_row)
+        try:
+            local_path = collector.download(image, settings.data_dir / "images")
+            db.conn.execute(
+                """UPDATE image_assets SET local_path=?, downloaded_at=CURRENT_TIMESTAMP,
+                   approved_for_use=1, review_note=? WHERE id=? AND license_allowed=1""",
+                (
+                    str(local_path),
+                    "허용 라이선스 allowlist 기준 자동 준비. 촬영일은 미확인 상태이므로 최종 카드에서 사진 내용과 출처 확인 필요.",
+                    image["id"],
+                ),
+            )
+            downloaded += 1
+        except Exception as exc:
+            print(f"[이미지 {image['id']}] 다운로드 보류: {exc}")
+    db.conn.commit()
+    db.close()
+
+    print(f"준비 결과: CSV 신규 {imported}개 / 날짜 합의 {verified}개 / 보류 {held}개 / 이미지 다운로드 {downloaded}개")
+    generated = 0
+    for category in categories:
+        try:
+            draft_id = cmd_draft(argparse.Namespace(target_date=target_date, category=category))
+            if draft_id is None:
+                continue
+            check_db, _ = _db()
+            rows = check_db.rows("SELECT status FROM drafts WHERE id=?", (draft_id,))
+            status = rows[0]["status"] if rows else "UNKNOWN"
+            check_db.close()
+            if status == "REVIEWED":
+                cmd_render(argparse.Namespace(draft_id=draft_id))
+                generated += 1
+            else:
+                print(f"[{category}] LLM 검수 보류. 카드 이미지는 생성하지 않았습니다.")
+        except Exception as exc:
+            print(f"[{category}] 처리 중 오류가 발생해 다음 분야로 넘어갑니다: {exc}")
+    print(f"자동 제작 완료: {generated}/{len(categories)}개 분야 카드뉴스 생성")
+
+
+def cmd_collect(args: argparse.Namespace) -> None:
+    target_date = args.target_date or default_target_date()
+    category = normalize_category(args.category)
+    year = int(target_date[:4])
+    print(f"자료 수집: {target_date} / {category} / {args.query}")
+    cmd_search_archive(argparse.Namespace(query=args.query, year=year, category=category, limit=args.limit))
+    cmd_search_commons(argparse.Namespace(query=args.query, limit=args.image_limit))
 
 
 def cmd_export_draft(args: argparse.Namespace) -> None:
@@ -356,6 +533,19 @@ def cmd_render(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="20years-ago", description="20년 전 오늘 자료 수집 및 카드뉴스 생성")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("auto-create", help="자료 일괄 검수부터 카드뉴스 생성까지 자동 처리")
+    p.add_argument("--target-date", default=None)
+    p.add_argument("--category", default="all", choices=["all", *CATEGORIES.keys()])
+    p.set_defaults(func=cmd_auto_create)
+
+    p = sub.add_parser("collect", help="Internet Archive와 Commons 자료를 한 번에 수집")
+    p.add_argument("--target-date", default=None)
+    p.add_argument("--category", default="history", choices=list(CATEGORIES))
+    p.add_argument("--query", required=True)
+    p.add_argument("--limit", type=int, default=30)
+    p.add_argument("--image-limit", type=int, default=20)
+    p.set_defaults(func=cmd_collect)
 
     p = sub.add_parser("init", help="데이터베이스 및 폴더 초기화")
     p.set_defaults(func=cmd_init)
