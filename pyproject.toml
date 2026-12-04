@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "twentyyears-ago"
-version = "0.1.0"
+version = "0.2.0"
 description = "Historical content collection, verification and card-news rendering"
 requires-python = ">=3.11,<3.14"
 dependencies = [
@@ -14,10 +14,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0.0,<9.0.0"]
+dev = ["pytest>=8.0.0,<10.0.0"]
 
 [project.scripts]
-twentyyears = "twentyyears.cli:main"
+twentyyears = "twentyyears.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
