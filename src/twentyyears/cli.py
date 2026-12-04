@@ -19,6 +19,7 @@ from .renderer import render_slide
 from .sources.commons import CommonsCollector
 from .sources.csv_importer import import_csv
 from .sources.internet_archive import InternetArchiveCollector
+from .sources.wikipedia import WikipediaCollector
 
 
 def default_target_date() -> str:
@@ -75,60 +76,104 @@ def collect_category_sources(
     categories: list[str],
     *,
     archive_limit: int = 15,
-    image_limit: int = 12,
-) -> tuple[int, int, list[str]]:
-    """Collect archive records and Commons images independently and in parallel.
+    image_limit: int = 2,
+) -> tuple[int, int, int, list[str]]:
+    """Collect dated text records first, then search images for discovered topics.
 
-    One unavailable provider must not prevent the other provider or categories
-    from being collected. Database writes happen on the calling thread only.
+    Generic country/year image searches are intentionally not used. Commons is
+    an image repository, not an event/news source, so image queries are derived
+    from the titles of records returned by the chronology collector.
     """
     year = int(target_date[:4])
     jobs: dict[Any, tuple[str, str]] = {}
     archive_count = 0
+    text_count = 0
     image_count = 0
     failures: list[str] = []
+
+    def search_wikipedia(category: str) -> list[dict[str, Any]]:
+        collector = WikipediaCollector(settings.commons_user_agent)
+        return collector.search(target_date, category, limit=40)
 
     def search_archive(category: str, query: str) -> list[dict[str, Any]]:
         collector = InternetArchiveCollector(settings.commons_user_agent)
         return collector.search(query, year, archive_limit, category)
 
-    def search_commons(category: str, query: str) -> list[dict[str, Any]]:
-        collector = CommonsCollector(settings.commons_user_agent)
-        return collector.search(query, image_limit, category)
-
     archive_enabled = internet_archive_enabled()
-    print("자료 소스별 검색을 병렬 실행합니다. 한 소스가 실패해도 나머지는 계속됩니다.")
+    print("분야별 연대기 텍스트 자료를 먼저 수집합니다. 이미지 검색은 발견된 주제에 대해서만 실행합니다.")
     if not archive_enabled:
         print("Internet Archive: .env의 ENABLE_INTERNET_ARCHIVE=false 설정으로 검색을 건너뜁니다.")
 
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(categories) * (2 if archive_enabled else 1)))) as executor:
+    # Wikimedia recommends low concurrency for automated clients; keep all
+    # chronology/archive requests at three workers or fewer.
+    with ThreadPoolExecutor(max_workers=3) as executor:
         for category in categories:
-            terms = AUTO_SEARCH_TERMS[category]
+            jobs[executor.submit(search_wikipedia, category)] = (category, "wikipedia")
             if archive_enabled:
+                terms = AUTO_SEARCH_TERMS[category]
                 jobs[executor.submit(search_archive, category, terms["archive"])] = (category, "archive")
-            jobs[executor.submit(search_commons, category, terms["commons"])] = (category, "commons")
 
         for future in as_completed(jobs):
             category, source = jobs[future]
             try:
                 items = future.result()
-                if source == "archive":
+                if source == "wikipedia":
+                    inserted = sum(1 for item in items if db.insert_record(item))
+                    text_count += inserted
+                    print(f"[{category}] Wikipedia 연대기: 날짜 일치 후보 {len(items)}개 / 신규 저장 {inserted}개")
+                else:
                     inserted = sum(1 for item in items if db.insert_record(item))
                     archive_count += inserted
                     print(f"[{category}] Internet Archive: 검색 {len(items)}개 / 신규 저장 {inserted}개")
-                else:
-                    inserted = sum(1 for item in items if db.insert_image(item))
-                    image_count += inserted
-                    allowed = sum(1 for item in items if item.get("license_allowed"))
-                    print(f"[{category}] Wikimedia Commons: 검색 {len(items)}개 / 신규 저장 {inserted}개 / 허용 라이선스 후보 {allowed}개")
             except Exception as exc:
-                label = "Internet Archive" if source == "archive" else "Wikimedia Commons"
+                label = "Wikipedia 연대기" if source == "wikipedia" else "Internet Archive"
                 message = f"[{category}] {label} 수집 실패: {type(exc).__name__}: {exc}"
                 failures.append(message)
                 print(message)
 
     db.conn.commit()
-    return archive_count, image_count, failures
+
+    # Search Commons only for specific, dated topics discovered above.
+    # A record link is stored with each image so unrelated images cannot leak
+    # into a different card or category.
+    for category in categories:
+        topic_rows = db.rows(
+            """SELECT id, title, summary FROM records
+               WHERE category=? AND source_name='WIKIPEDIA'
+                 AND (
+                    event_date=?
+                    OR (period_start IS NOT NULL AND period_end IS NOT NULL
+                        AND period_start<=? AND period_end>=?)
+                 )
+               ORDER BY id DESC LIMIT 3""",
+            (category, target_date, target_date, target_date),
+        )
+        for topic in topic_rows:
+            topic_title = str(topic["title"] or "").strip()
+            if not topic_title:
+                continue
+            query = f'"{topic_title[:100]}"'
+            try:
+                collector = CommonsCollector(settings.commons_user_agent)
+                items = collector.search(
+                    query,
+                    image_limit,
+                    category,
+                    related_record_id=int(topic["id"]),
+                )
+                inserted = sum(1 for item in items if db.insert_image(item))
+                image_count += inserted
+                print(
+                    f"[{category}] 주제 이미지 검색: {topic_title[:55]} "
+                    f"/ 검색 {len(items)}개 / 신규 저장 {inserted}개"
+                )
+            except Exception as exc:
+                message = f"[{category}] 주제 이미지 검색 실패({topic_title[:40]}): {type(exc).__name__}: {exc}"
+                failures.append(message)
+                print(message)
+
+    db.conn.commit()
+    return archive_count, text_count, image_count, failures
 
 
 def cmd_check_llm(args: argparse.Namespace) -> None:
