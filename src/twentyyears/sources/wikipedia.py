@@ -27,7 +27,6 @@ CATEGORY_PAGES: dict[str, tuple[str, ...]] = {
     "history": (
         "December_4",
         "2006_in_South_Korea",
-        "2006_in_science",
     ),
     "music": (
         "2006_in_South_Korean_music",
@@ -44,7 +43,6 @@ CATEGORY_PAGES: dict[str, tuple[str, ...]] = {
     ),
     "technology": (
         "2006_in_science",
-        "2006_in_video_games",
     ),
     "lifestyle": (
         "2006_in_South_Korea",
