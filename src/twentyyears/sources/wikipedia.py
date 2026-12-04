@@ -154,7 +154,7 @@ def _looks_like_event(summary: str, method: str) -> bool:
     if re.search(
         r"\b(?:is|was|were|becomes|became|announces|announced|opens|opened|dies|died|"
         r"wins|won|defeats|defeated|founded|released|launches|launched|appointed|"
-        r"resigns|resigned|signs|signed|starts|started|ends|ended|survives|"
+        r"resigns|resigned|signs|signed|starts|started|ends|ended|survives|win|wins|won|"
         r"survived|suspends|suspended|completes|completed|sets|set)\b",
         text,
         flags=re.I,
