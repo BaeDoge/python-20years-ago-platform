@@ -124,7 +124,7 @@ class CommonsCollector:
             # Raw EXIF metadata is kept for inspection; it is not proof that the photo depicts the target event.
             title = clean_text(page.get("title", "")).removeprefix("File:")
             results.append({
-                "fingerprint": fingerprint("WIKIMEDIA_COMMONS", page.get("title", ""), original_url),
+                "fingerprint": fingerprint("WIKIMEDIA_COMMONS", page.get("title", ""), original_url, related_record_id or ""),
                 "title": title or "Untitled Commons image",
                 "description": description[:800],
                 "source_name": "WIKIMEDIA_COMMONS",
