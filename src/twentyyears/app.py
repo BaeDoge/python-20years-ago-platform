@@ -12,10 +12,10 @@ from .source_diagnostics import run_source_diagnostics
 
 BANNER = r"""
  __   __  _____  _____                 _
- \\ \\ / / | ____|| ____|__ _ _ __ ___  | |__   ___  _ __
-  \\ V /  |  _|  |  _| / _\` | '__/ _ \\ | '_ \\ / _ \\| '__|
+ \ \ / / | ____|| ____|__ _ _ __ ___  | |__   ___  _ __
+  \ V /  |  _|  |  _| / _\` | '__/ _ \ | '_ \ / _ \| '__|
    | |   | |___ | |__| (_| | | |  __/ | |_) | (_) | |
-   |_|   |_____||_____\\__,_|_|  \\___| |_.__/ \\___/|_|
+   |_|   |_____||_____\__,_|_|  \___| |_.__/ \___/|_|
                     20년 전, 그 시절
 """
 
@@ -48,7 +48,7 @@ def _ask_int(label: str, *, minimum: int = 1, default: int | None = None) -> int
 
 
 def _ask_category(*, allow_all: bool = False) -> str:
-    print("\\n대상 분야")
+    print("\n대상 분야")
     if allow_all:
         print("  0. 전체 분야")
     for index, (code, label) in enumerate(CATEGORIES.items(), start=1):
@@ -65,7 +65,7 @@ def _ask_category(*, allow_all: bool = False) -> str:
 
 
 def _run(arguments: list[str]) -> None:
-    print("\\n" + "─" * 68)
+    print("\n" + "─" * 68)
     try:
         parser = build_parser()
         args = parser.parse_args(arguments)
@@ -74,10 +74,10 @@ def _run(arguments: list[str]) -> None:
         if exc.code not in (None, 0):
             print(f"작업이 종료되었습니다. (코드: {exc.code})")
     except KeyboardInterrupt:
-        print("\\n현재 작업을 중단했습니다.")
+        print("\n현재 작업을 중단했습니다.")
     except Exception as exc:
         print(f"오류: {exc}", file=sys.stderr)
-    input("\\n메뉴로 돌아가려면 Enter를 누르세요...")
+    input("\n메뉴로 돌아가려면 Enter를 누르세요...")
 
 
 def _open_output_folder() -> None:
@@ -96,7 +96,7 @@ def _open_output_folder() -> None:
 
 
 def _print_menu(target_date: str) -> None:
-    print("\\n" + "=" * 62)
+    print("\n" + "=" * 62)
     print(f"  20years-ago  |  기준일 {target_date}")
     print("=" * 62)
     print("  1. 자동 제작 실행 (자료 정리 → LLM 상호검수 → 카드뉴스)")
@@ -144,16 +144,16 @@ def run_interactive() -> None:
                 ])
             elif choice == "3":
                 _open_output_folder()
-                input("\\n계속하려면 Enter를 누르세요...")
+                input("\n계속하려면 Enter를 누르세요...")
             elif choice == "4":
                 _run(["check-llm"])
             elif choice == "5":
                 run_source_diagnostics()
-                input("\\n메뉴로 돌아가려면 Enter를 누르세요...")
+                input("\n메뉴로 돌아가려면 Enter를 누르세요...")
             else:
                 print("0~5 중 하나를 선택해 주세요.")
         except (KeyboardInterrupt, EOFError):
-            print("\\n프로그램을 종료합니다.")
+            print("\n프로그램을 종료합니다.")
             return
 
 
