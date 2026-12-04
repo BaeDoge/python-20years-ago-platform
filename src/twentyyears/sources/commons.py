@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import requests
 
+from ..network import image_timeout, source_timeout
 from ..utils import clean_text, fingerprint, json_text
 
 API_URL = "https://commons.wikimedia.org/w/api.php"
@@ -32,7 +32,7 @@ def assess_license(short_name: str, license_url: str) -> tuple[bool, str]:
         return False, "GFDL은 초기 기본 허용 목록에서 제외"
     if any(x in text for x in ["public domain", "cc0", "creativecommons.org/publicdomain/zero"]):
         return True, "퍼블릭 도메인 또는 CC0 후보(원본 조건 확인 필요)"
-    if re.search(r"cc by(?:-sa)?(?:\s|[-/]?\d|$)", short_name.lower()) or "creativecommons.org/licenses/by/" in text or "creativecommons.org/licenses/by-sa/" in text:
+    if re.search(r"cc by(?:-sa)?(?:\\s|[-/]?\\d|$)", short_name.lower()) or "creativecommons.org/licenses/by/" in text or "creativecommons.org/licenses/by-sa/" in text:
         return True, "CC BY/CC BY-SA 후보(저작자 표시 및 라이선스 조건 준수 필요)"
     return False, "초기 자동 허용 라이선스 목록에 없음"
 
@@ -55,7 +55,7 @@ class CommonsCollector:
             "format": "json",
             "formatversion": 2,
         }
-        response = self.session.get(API_URL, params=params, timeout=(5, 18))
+        response = self.session.get(API_URL, params=params, timeout=source_timeout())
         response.raise_for_status()
         payload = response.json()
         pages = payload.get("query", {}).get("pages", [])
@@ -113,9 +113,9 @@ class CommonsCollector:
 
     def download(self, asset: dict[str, Any], destination_dir: Path) -> Path:
         if not asset.get("license_allowed"):
-            raise ValueError("라이선스 자동 허용 대상으로 확인되지 않아 다운로드하지 않습니다.")
+            raise ValueError("라이선스 메타데이터가 자동 허용 대상으로 확인되지 않아 다운로드하지 않습니다.")
         destination_dir.mkdir(parents=True, exist_ok=True)
-        response = self.session.get(asset["image_url"], timeout=(5, 40), stream=True)
+        response = self.session.get(asset["image_url"], timeout=image_timeout(), stream=True)
         response.raise_for_status()
         content_type = response.headers.get("Content-Type", "").lower()
         if not content_type.startswith("image/"):
