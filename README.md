@@ -94,14 +94,14 @@ Wikipedia와 Commons API는 각각 다른 호스트이므로 메뉴 5에서 별�
 
 | 분야 | 주요 페이지 |
 |---|---|
-| 역사·사건 | `December 4`, `2006 in South Korea`, `2006 in science` |
+| 역사·사건 | `December 4`, `2006 in South Korea` |
 | 음악 | `2006 in South Korean music`, `2006 in music` |
-| 방송·연예 | `List of South Korean films of 2006`, `2006 in video games`, `December 4` |
+| 방송·연예 | `List of South Korean films of 2006`, `2006 in video games` |
 | 스포츠 | `December 2006 in sports`, `2006 in South Korean football`, `2006 in sports` |
-| 기술·IT | `2006 in science`, `2006 in video games`, `December 4` |
-| 생활·트렌드 | `2006 in South Korea`, `2006 in South Korean music`, `December 4` |
+| 기술·IT | `2006 in science` |
+| 생활·트렌드 | `2006 in South Korea`, `2006 in South Korean music`, `2006 in music` |
 
-이 페이지 목록은 공개 연대기에서 날짜별 후보를 찾기 위한 출발점입니다. 분야별로 페이지의 기록량과 날짜 정밀도가 다릅니다. 어떤 페이지에도 목표 날짜의 항목이 없다면 해당 분야 수집 결과가 0개일 수 있습니다. 존재하지 않는 이벤트를 추측하거나 다른 날짜의 사건으로 채우지 않습니다.
+일반적인 `December 4` 연표는 역사 분야에서만 사용하고, 음악·스포츠·연예 등은 해당 분야의 연대기 페이지를 사용해 동일 사건이 여러 분야에 중복 유입되는 것을 줄입니다. 이 페이지 목록은 공개 연대기에서 날짜별 후보를 찾기 위한 출발점입니다. 분야별로 페이지의 기록량과 날짜 정밀도가 다릅니다. 어떤 페이지에도 목표 날짜의 항목이 없다면 해당 분야 수집 결과가 0개일 수 있습니다. 존재하지 않는 이벤트를 추측하거나 다른 날짜의 사건으로 채우지 않습니다.
 
 Wikipedia는 공동 편집되는 2차 자료입니다. 현재 수집기는 페이지 본문에 적힌 날짜·제목·요약을 후보로 가져오며, 링크된 원문 기사나 참고문헌 URL을 자동으로 열어 검증하지는 않습니다. 두 LLM 검수도 제공된 메타데이터를 기준으로 하므로 최종 카드의 사실과 출처 링크는 사람이 확인해야 합니다.
 
