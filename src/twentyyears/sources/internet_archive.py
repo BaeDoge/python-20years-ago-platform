@@ -36,7 +36,7 @@ class InternetArchiveCollector:
             "output": "json",
             "sort[]": "publicdate desc",
         }
-        response = self.session.get(API_URL, params=params, timeout=45)
+        response = self.session.get(API_URL, params=params, timeout=(5, 18))
         response.raise_for_status()
         payload = response.json()
         docs = payload.get("response", {}).get("docs", [])
