@@ -52,3 +52,38 @@ def test_new_image_table_includes_category_by_default(tmp_path):
     assert "category" in columns
 
     db.close()
+
+
+
+def test_duplicate_image_enriches_unknown_category_without_overwriting_known_category(tmp_path):
+    db = Database(tmp_path / "enrich.db")
+    db.initialize()
+
+    legacy = {
+        "fingerprint": "legacy-commons-item",
+        "title": "Legacy Commons image",
+        "source_name": "WIKIMEDIA_COMMONS",
+        "category": "unknown",
+        "source_page_url": "https://commons.wikimedia.org/wiki/File:Legacy.jpg",
+        "image_url": "https://upload.wikimedia.org/legacy.jpg",
+        "license_allowed": 1,
+        "approved_for_use": 0,
+        "image_date_status": "UNVERIFIED",
+        "raw_json": "{}",
+    }
+    assert db.insert_image(legacy) is True
+
+    rediscovered = dict(legacy, category="history")
+    assert db.insert_image(rediscovered) is True
+    assert db.rows(
+        "SELECT category FROM image_assets WHERE fingerprint=?",
+        ("legacy-commons-item",),
+    )[0]["category"] == "history"
+
+    conflicting = dict(legacy, category="sports")
+    assert db.insert_image(conflicting) is False
+    assert db.rows(
+        "SELECT category FROM image_assets WHERE fingerprint=?",
+        ("legacy-commons-item",),
+    )[0]["category"] == "history"
+    db.close()
