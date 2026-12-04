@@ -135,7 +135,7 @@ def test_topic_images_are_searched_and_persisted_only_after_date_review(tmp_path
     assert image_count == 1
     assert failures == []
     assert TopicCommons.calls == [
-        ("dated historical event notable happened target", 2, "history", record_id)
+        ("dated historical event notable happened target date", 2, "history", record_id)
     ]
     row = db.rows(
         "SELECT category, related_record_id FROM image_assets WHERE fingerprint=?",
