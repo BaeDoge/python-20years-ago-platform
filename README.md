@@ -52,13 +52,14 @@ REVIEW_LLM_MODEL=검수에_사용할_Combo_ID
 
 ### 외부 네트워크 설정
 
-이번 버전은 Python의 인증서 검증이 Windows/OS 시스템 인증서 저장소를 사용하도록 `truststore`를 적용합니다. 사내 보안 장비의 루트 인증서가 Windows 인증서 저장소에 정상 설치되어 있다면 Python에서도 해당 인증서를 신뢰할 수 있습니다. 인증서 검증 자체를 끄지는 않습니다.
+기본값은 `SOURCE_SSL_VERIFY=true`이며, Python의 인증서 검증은 Windows/OS 시스템 인증서 저장소를 사용하는 `truststore`를 적용합니다. 사내 보안 장비의 루트 인증서가 Windows 인증서 저장소에 설치되어 있으면 Python에서도 해당 인증서를 신뢰할 수 있습니다. IT에서 제공한 PEM CA 번들은 `REQUESTS_CA_BUNDLE`로 지정할 수 있습니다.\n\n회사 PC처럼 사내 SSL 검사 인증서 때문에 연결이 계속 실패하는 환경에서는 `.env`의 `SOURCE_SSL_VERIFY=false`로 인증서 검증을 명시적으로 끌 수 있습니다. 이 값은 Internet Archive, Wikimedia Commons 및 Commons 이미지 다운로드 요청에 모두 적용됩니다. **이 설정은 서버 인증서와 호스트 이름 확인을 생략하므로 HTTPS 트래픽을 사내 프록시 등이 가로채더라도 탐지하지 못할 수 있습니다. 신뢰하는 회사 네트워크에서 꼭 필요한 경우에만 사용하고, 기본값은 `true`로 유지하세요.**
 
 사내 CA가 Windows 인증서 저장소에 설치되어 있지 않고 IT 부서가 별도 PEM 인증서 번들을 제공한 경우에만 `.env`에 경로를 지정합니다.
 
 ```dotenv
 TWENTY_YEARS_USE_SYSTEM_CERT_STORE=true
 REQUESTS_CA_BUNDLE=C:/certs/company-ca-chain.pem
+SOURCE_SSL_VERIFY=true
 ```
 
 프록시를 이용하는 네트워크라면 표준 환경변수를 설정합니다. 실제 주소와 인증 방식은 회사 IT 정책을 확인해야 합니다.
@@ -76,7 +77,7 @@ SOURCE_READ_TIMEOUT_SECONDS=30
 SOURCE_IMAGE_READ_TIMEOUT_SECONDS=60
 ```
 
-메뉴 5는 두 API에 결과를 저장하지 않는 가벼운 HTTPS 요청을 보내고 실패 원인을 구분합니다.
+메뉴 5는 두 API에 결과를 저장하지 않는 가벼운 HTTPS 요청을 보내고 실패 원인을 구분합니다. `SOURCE_SSL_VERIFY` 설정도 표시하며, `false`일 때는 인증서 검증이 생략된다는 경고를 보여줍니다.
 
 - 인증서 오류: 시스템 인증서 저장소 또는 IT가 제공한 CA 번들 확인
 - 프록시 오류: 프록시 주소 및 인증 정책 확인
