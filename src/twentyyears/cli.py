@@ -155,7 +155,12 @@ def collect_topic_images(
         topics = db.rows(
             """SELECT id, title, summary, date_accuracy
                FROM records
-               WHERE category=? AND (
+               WHERE category=?
+                 AND NOT EXISTS (
+                     SELECT 1 FROM image_assets existing
+                     WHERE existing.related_record_id=records.id
+                 )
+                 AND (
                    (date_accuracy='EXACT' AND event_date=?) OR
                    (date_accuracy='PERIOD' AND period_start IS NOT NULL AND period_end IS NOT NULL
                        AND period_start<=? AND period_end>=?) OR
