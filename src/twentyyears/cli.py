@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,92 @@ def _db() -> tuple[Database, object]:
     db = Database(settings.db_path)
     db.initialize()
     return db, settings
+
+
+AUTO_SEARCH_TERMS = {
+    "history": {
+        "archive": '"South Korea" OR Seoul OR Korea OR "historical event"',
+        "commons": "South Korea 2006 history event",
+    },
+    "music": {
+        "archive": '"Korean music" OR K-pop OR singer OR album',
+        "commons": "South Korea 2006 singer music concert",
+    },
+    "entertainment": {
+        "archive": '"Korean television" OR drama OR film OR actor',
+        "commons": "South Korea 2006 television drama film",
+    },
+    "sports": {
+        "archive": '"South Korea sports" OR football OR baseball OR athlete',
+        "commons": "South Korea 2006 football baseball sports",
+    },
+    "technology": {
+        "archive": '"South Korea technology" OR mobile phone OR internet OR computer',
+        "commons": "South Korea 2006 mobile phone computer technology",
+    },
+    "lifestyle": {
+        "archive": '"South Korea culture" OR fashion OR food OR Seoul',
+        "commons": "South Korea 2006 street fashion daily life",
+    },
+}
+
+
+def collect_category_sources(
+    db: Database,
+    settings: object,
+    target_date: str,
+    categories: list[str],
+    *,
+    archive_limit: int = 15,
+    image_limit: int = 12,
+) -> tuple[int, int, list[str]]:
+    """Collect archive records and Commons images independently and in parallel.
+
+    One unavailable provider must not prevent the other provider or categories
+    from being collected. Database writes happen on the calling thread only.
+    """
+    year = int(target_date[:4])
+    jobs: dict[Any, tuple[str, str]] = {}
+    archive_count = 0
+    image_count = 0
+    failures: list[str] = []
+
+    def search_archive(category: str, query: str) -> list[dict[str, Any]]:
+        collector = InternetArchiveCollector(settings.commons_user_agent)
+        return collector.search(query, year, archive_limit, category)
+
+    def search_commons(category: str, query: str) -> list[dict[str, Any]]:
+        collector = CommonsCollector(settings.commons_user_agent)
+        return collector.search(query, image_limit)
+
+    print("자료 소스별 검색을 병렬 실행합니다. 한 소스가 실패해도 나머지는 계속됩니다.")
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(categories) * 2))) as executor:
+        for category in categories:
+            terms = AUTO_SEARCH_TERMS[category]
+            jobs[executor.submit(search_archive, category, terms["archive"])] = (category, "archive")
+            jobs[executor.submit(search_commons, category, terms["commons"])] = (category, "commons")
+
+        for future in as_completed(jobs):
+            category, source = jobs[future]
+            try:
+                items = future.result()
+                if source == "archive":
+                    inserted = sum(1 for item in items if db.insert_record(item))
+                    archive_count += inserted
+                    print(f"[{category}] Internet Archive: 검색 {len(items)}개 / 신규 저장 {inserted}개")
+                else:
+                    inserted = sum(1 for item in items if db.insert_image(item))
+                    image_count += inserted
+                    allowed = sum(1 for item in items if item.get("license_allowed"))
+                    print(f"[{category}] Wikimedia Commons: 검색 {len(items)}개 / 신규 저장 {inserted}개 / 허용 라이선스 후보 {allowed}개")
+            except Exception as exc:
+                label = "Internet Archive" if source == "archive" else "Wikimedia Commons"
+                message = f"[{category}] {label} 수집 실패: {type(exc).__name__}: {exc}"
+                failures.append(message)
+                print(message)
+
+    db.conn.commit()
+    return archive_count, image_count, failures
 
 
 def cmd_check_llm(args: argparse.Namespace) -> None:
@@ -309,8 +396,13 @@ def _batch_verify_pending(db: Database, settings: object, target_date: str, cate
         )
         for offset in range(0, len(pending), 20):
             batch = [dict(row) for row in pending[offset:offset + 20]]
-            first = classify_pending_records(writer, target_date, category, batch)
-            second = classify_pending_records(reviewer, target_date, category, batch)
+            try:
+                first = classify_pending_records(writer, target_date, category, batch)
+                second = classify_pending_records(reviewer, target_date, category, batch)
+            except Exception as exc:
+                held += len(batch)
+                print(f"[{category}] 일괄 LLM 날짜 검수 실패, {len(batch)}개 보류: {exc}")
+                continue
             for record in batch:
                 record_id = int(record["id"])
                 a, b = first.get(record_id), second.get(record_id)
@@ -355,6 +447,14 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     target_date = args.target_date or default_target_date()
     categories = list(CATEGORIES) if args.category == "all" else [normalize_category(args.category)]
     print(f"자동 제작 시작: 기준일={target_date} | 분야={', '.join(categories)}")
+
+    archive_count, searched_images, collection_failures = collect_category_sources(
+        db, settings, target_date, categories
+    )
+    print(
+        f"온라인 수집 결과: Internet Archive 신규 {archive_count}개 / "
+        f"Commons 신규 {searched_images}개 / 소스 오류 {len(collection_failures)}건"
+    )
 
     # Import data/inbox/<category>.csv automatically when present.
     imported = 0
@@ -412,16 +512,51 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
                 print(f"[{category}] LLM 검수 보류. 카드 이미지는 생성하지 않았습니다.")
         except Exception as exc:
             print(f"[{category}] 처리 중 오류가 발생해 다음 분야로 넘어갑니다: {exc}")
-    print(f"자동 제작 완료: {generated}/{len(categories)}개 분야 카드뉴스 생성")
+    total_sources = archive_count + searched_images + imported
+    if generated:
+        print(f"자동 제작 결과: {generated}/{len(categories)}개 분야 카드뉴스 생성")
+    else:
+        print(
+            "카드뉴스가 생성되지 않았습니다. "
+            f"수집 신규 {total_sources}개, 날짜 검수 합의 {verified}개, 보류 {held}개. "
+            "검색 결과가 없거나 날짜 근거가 부족하거나 LLM 검수를 통과하지 못했습니다."
+        )
+    if collection_failures:
+        print("수집에 실패한 소스가 있습니다. 위의 소스별 오류를 확인하세요.")
 
 
 def cmd_collect(args: argparse.Namespace) -> None:
     target_date = args.target_date or default_target_date()
     category = normalize_category(args.category)
     year = int(target_date[:4])
+    db, settings = _db()
     print(f"자료 수집: {target_date} / {category} / {args.query}")
-    cmd_search_archive(argparse.Namespace(query=args.query, year=year, category=category, limit=args.limit))
-    cmd_search_commons(argparse.Namespace(query=args.query, limit=args.image_limit))
+    successes = 0
+    failures = 0
+
+    try:
+        archive = InternetArchiveCollector(settings.commons_user_agent)
+        items = archive.search(args.query, year, args.limit, category)
+        inserted = sum(1 for item in items if db.insert_record(item))
+        successes += 1
+        print(f"[Internet Archive] 검색 {len(items)}개 / 신규 저장 {inserted}개")
+    except Exception as exc:
+        failures += 1
+        print(f"[Internet Archive] 수집 실패: {type(exc).__name__}: {exc}")
+
+    try:
+        commons = CommonsCollector(settings.commons_user_agent)
+        items = commons.search(args.query, args.image_limit)
+        inserted = sum(1 for item in items if db.insert_image(item))
+        allowed = sum(1 for item in items if item.get("license_allowed"))
+        successes += 1
+        print(f"[Wikimedia Commons] 검색 {len(items)}개 / 신규 저장 {inserted}개 / 허용 라이선스 후보 {allowed}개")
+    except Exception as exc:
+        failures += 1
+        print(f"[Wikimedia Commons] 수집 실패: {type(exc).__name__}: {exc}")
+
+    db.close()
+    print(f"자료 수집 결과: 성공 소스 {successes}/2, 실패 소스 {failures}/2")
 
 
 def cmd_export_draft(args: argparse.Namespace) -> None:
