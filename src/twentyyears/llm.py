@@ -53,7 +53,7 @@ class LLMClient:
             json={
                 "model": self.model,
                 "temperature": 0,
-                "max_tokens": 32,
+                "max_tokens": 128,
                 "stream": False,
                 "messages": [
                     {
