@@ -503,8 +503,17 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     )
     per_category: dict[str, int] = {}
     selected_candidates = []
+    skipped_date = 0
     for row in candidates:
         row_category = str(row["category"])
+        image_date = str(row["image_taken_at"] or "").strip()
+        if not _image_date_matches_target(image_date, target_date):
+            skipped_date += 1
+            print(
+                f"[이미지 {row['id']}] 자동 다운로드 보류: 촬영일 메타데이터가 "
+                f"기준일 {target_date}와 일치하지 않음 ({image_date or '날짜 정보 없음'})"
+            )
+            continue
         if per_category.get(row_category, 0) >= 3:
             continue
         per_category[row_category] = per_category.get(row_category, 0) + 1
@@ -512,17 +521,8 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
 
     collector = CommonsCollector(settings.commons_user_agent)
     downloaded = 0
-    skipped_date = 0
     for image_row in selected_candidates:
         image = dict(image_row)
-        image_date = str(image.get("image_taken_at") or "").strip()
-        if not _image_date_matches_target(image_date, target_date):
-            skipped_date += 1
-            print(
-                f"[이미지 {image['id']}] 자동 다운로드 보류: 촬영일 메타데이터가 "
-                f"기준일 {target_date}와 일치하지 않음 ({image_date or '날짜 정보 없음'})"
-            )
-            continue
         try:
             local_path = collector.download(image, settings.data_dir / "images")
             db.conn.execute(
@@ -543,7 +543,7 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
 
     print(
         f"준비 결과: CSV 신규 {imported}개 / 날짜 합의 {verified}개 / 보류 {held}개 / "
-        f"이미지 다운로드 {downloaded}개 / 촬영연도 미확인 이미지 보류 {skipped_date}개"
+        f"이미지 다운로드 {downloaded}개 / 목표일 불일치 이미지 보류 {skipped_date}개"
     )
     generated = 0
     for category in categories:
