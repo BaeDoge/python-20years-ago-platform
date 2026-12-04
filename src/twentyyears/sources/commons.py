@@ -7,7 +7,7 @@ from typing import Any
 
 import requests
 
-from ..network import image_timeout, source_timeout
+from ..network import image_timeout, source_timeout, ssl_verify
 from ..utils import clean_text, fingerprint, json_text
 
 API_URL = "https://commons.wikimedia.org/w/api.php"
@@ -41,6 +41,7 @@ class CommonsCollector:
     def __init__(self, user_agent: str):
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": user_agent})
+        self.session.verify = ssl_verify()
 
     def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         params = {
