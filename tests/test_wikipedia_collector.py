@@ -168,3 +168,41 @@ def test_outline_labels_are_not_saved_as_independent_history_items():
     assert all("Asian Games" not in item["title"] or "3" in item["summary"] for item in records)
     assert all("Badminton" not in item["title"] for item in records)
     assert all("Bowling" not in item["title"] for item in records)
+
+
+
+def test_south_korean_music_table_does_not_infer_unlisted_target_day_release():
+    page = """
+==== December ====
+{| class="wikitable"
+! Date !! Title !! Artist
+|-
+| 1 || Because All Love is Like That || Wax
+|-
+| 11 || Follow Your Soul || Bobby Kim
+|-
+| 18 || The Brian || Brian Joo
+|}
+"""
+    records = _page_records(page, "2006_in_South_Korean_music", "music", "2006-12-04")
+
+    assert records == []
+
+
+def test_south_korean_film_table_extracts_release_date_from_later_column():
+    page = """
+== Films released ==
+{| class="wikitable"
+! English/Korean title !! Director !! Cast !! Released !! Admissions
+|-
+| 200 Pounds Beauty<br />미녀는 괴로워 || Kim Yong-hwa || Kim Ah-joong, Joo Jin-mo || December 14, 2006 || 6,619,498
+|-
+| The Restless || Jo Dong-oh || Jung Woo-sung, Kim Tae-hee || December 20, 2006 || 1,531,075
+|}
+"""
+    records = _page_records(page, "List_of_South_Korean_films_of_2006", "entertainment", "2006-12-14")
+
+    assert len(records) == 1
+    assert records[0]["event_date"] == "2006-12-14"
+    assert "200 Pounds Beauty" in records[0]["title"]
+    assert "6,619,498" in records[0]["summary"]
