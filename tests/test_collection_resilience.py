@@ -94,6 +94,8 @@ def test_commons_images_are_saved_with_their_category(tmp_path):
         "source_page_url": "https://commons.wikimedia.org/wiki/File:Seoul.jpg",
         "image_url": "https://upload.wikimedia.org/seoul.jpg",
         "license_allowed": 1,
+        "approved_for_use": 0,
+        "image_date_status": "UNVERIFIED",
         "raw_json": "{}",
     }
 
