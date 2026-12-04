@@ -32,6 +32,26 @@ class LLMClient:
         data = payload.get("data", [])
         return [str(item.get("id")) for item in data if isinstance(item, dict) and item.get("id")]
 
+    def probe_chat(self) -> dict[str, Any]:
+        """Verify the actual inference route, independently of /models catalog auth."""
+        response = self.session.post(
+            f"{self.base_url}/chat/completions",
+            json={
+                "model": self.model,
+                "temperature": 0,
+                "max_tokens": 2,
+                "messages": [
+                    {"role": "user", "content": "Reply with OK only."}
+                ],
+            },
+            timeout=min(self.timeout, 60),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or not payload.get("choices"):
+            raise RuntimeError(f"추론 API 응답에 choices가 없습니다: {payload}")
+        return payload
+
     def chat_json(self, system_prompt: str, user_payload: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}/chat/completions"
         body = {
