@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS image_assets (
     description TEXT,
     source_name TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'unknown',
+    related_record_id INTEGER,
     source_page_url TEXT NOT NULL,
     image_url TEXT NOT NULL,
     local_path TEXT,
@@ -96,8 +97,15 @@ class Database:
             self.conn.execute(
                 "ALTER TABLE image_assets ADD COLUMN category TEXT NOT NULL DEFAULT 'unknown'"
             )
+        if "related_record_id" not in image_columns:
+            self.conn.execute(
+                "ALTER TABLE image_assets ADD COLUMN related_record_id INTEGER"
+            )
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_image_assets_category ON image_assets(category)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_image_assets_related_record ON image_assets(related_record_id)"
         )
         self.conn.commit()
 
@@ -120,7 +128,7 @@ class Database:
 
     def insert_image(self, item: dict[str, Any]) -> bool:
         keys = [
-            "fingerprint", "title", "description", "source_name", "category", "source_page_url", "image_url",
+            "fingerprint", "title", "description", "source_name", "category", "related_record_id", "source_page_url", "image_url",
             "local_path", "artist", "credit", "license_short", "license_url", "license_allowed",
             "license_reason", "approved_for_use", "review_note", "image_taken_at", "image_date_status", "downloaded_at", "raw_json",
         ]
