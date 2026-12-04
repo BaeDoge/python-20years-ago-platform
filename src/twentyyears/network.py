@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import warnings
+from threading import Lock
 
 _INSECURE_SSL_WARNING_EMITTED = False
+_INSECURE_SSL_WARNING_LOCK = Lock()
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -29,14 +31,15 @@ def ssl_verify() -> bool:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         except ImportError:
             pass
-        if not _INSECURE_SSL_WARNING_EMITTED:
-            warnings.warn(
-                "SOURCE_SSL_VERIFY=false: TLS server certificates and hostnames are NOT verified. "
-                "Use only on a trusted network; HTTPS traffic may be intercepted.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            _INSECURE_SSL_WARNING_EMITTED = True
+        with _INSECURE_SSL_WARNING_LOCK:
+            if not _INSECURE_SSL_WARNING_EMITTED:
+                warnings.warn(
+                    "SOURCE_SSL_VERIFY=false: TLS server certificates and hostnames are NOT verified. "
+                    "Use only on a trusted network; HTTPS traffic may be intercepted.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                _INSECURE_SSL_WARNING_EMITTED = True
         return False
     if raw in {"1", "true", "yes", "on", ""}:
         return True
