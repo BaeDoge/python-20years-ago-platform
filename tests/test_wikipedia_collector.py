@@ -89,7 +89,7 @@ def test_date_heading_collects_its_bullets_only():
 * An event from the previous day.
 == 4 December 2006 (Monday) ==
 * A match was held in the city.
-* Another dated sporting event.
+* Another sporting event was decided after a dramatic final.
 == 5 December 2006 ==
 * A later event.
 """
@@ -133,3 +133,38 @@ def test_search_uses_api_page_content_and_ignores_missing_pages(monkeypatch):
 
     assert len(records) == 1
     assert records[0]["event_date"] == "2006-12-04"
+
+
+
+def test_year_summary_period_range_is_included_only_when_target_is_inside():
+    page = """
+== Events ==
+* 1-4 March : 2006 South Korean railroad strike: Members of the Korean Railway Workers' Union stage a four-day walkout.
+"""
+    inside = _page_records(page, "2006_in_South_Korea", "history", "2006-03-04")
+    outside = _page_records(page, "2006_in_South_Korea", "history", "2006-03-05")
+
+    assert len(inside) == 1
+    assert inside[0]["date_accuracy"] == "PENDING"
+    assert inside[0]["event_date"] is None
+    assert inside[0]["period_start"] == "2006-03-01"
+    assert inside[0]["period_end"] == "2006-03-04"
+    assert outside == []
+
+
+def test_outline_labels_are_not_saved_as_independent_history_items():
+    page = """
+== 4 December 2006 (Monday) ==
+* Asian Games
+** Badminton
+*** South Korea 3–1 Malaysia in the men's team semifinals.
+* Bowling
+** Men's Doubles
+*** Bader Al Alshaikh & Hassan Al Alshaikh win the men's doubles title.
+"""
+    records = _page_records(page, "December_2006_in_sports", "sports", "2006-12-04")
+
+    assert len(records) == 2
+    assert all("Asian Games" not in item["title"] or "3" in item["summary"] for item in records)
+    assert all("Badminton" not in item["title"] for item in records)
+    assert all("Bowling" not in item["title"] for item in records)
