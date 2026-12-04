@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -115,6 +116,28 @@ def collect_category_sources(
     return archive_count, text_count, failures
 
 
+def _topic_image_query(title: str, summary: str = "", *, max_terms: int = 8) -> str:
+    """Build a compact Commons search query from named topic text, not a long quote."""
+    stop_words = {
+        "a", "an", "the", "and", "or", "on", "of", "for", "to", "at", "in", "by",
+        "with", "as", "from", "after", "before", "during", "between", "is", "was",
+        "were", "are", "be", "been", "that", "this", "their", "its", "his", "her",
+        "they", "he", "she", "it", "into", "over", "under", "who", "which", "when",
+        "where", "while", "then", "than", "also", "more", "most", "some", "such",
+    }
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for token in re.findall(r"[A-Za-z0-9가-힣]+(?:['’][A-Za-z0-9가-힣]+)?", f"{title} {summary}"):
+        key = token.casefold()
+        if key in stop_words or len(token) < 2 or key in seen:
+            continue
+        seen.add(key)
+        tokens.append(token)
+        if len(tokens) >= max_terms:
+            break
+    return " ".join(tokens)
+
+
 def collect_topic_images(
     db: Database,
     settings: object,
@@ -154,10 +177,10 @@ def collect_topic_images(
             summary = str(topic["summary"] or "").strip()
             if not title:
                 continue
-            # Search using the named subject rather than broad "Korea + year" terms.
-            query = f'"{title[:90]}"'
-            if summary and summary.lower() not in title.lower():
-                query += f" {summary[:100]}"
+            # Use concise names and identifiers; quoted full sentences overconstrain Commons search.
+            query = _topic_image_query(title, summary)
+            if not query:
+                continue
             try:
                 collector = CommonsCollector(settings.commons_user_agent)
                 items = collector.search(
