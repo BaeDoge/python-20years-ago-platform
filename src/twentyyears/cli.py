@@ -129,7 +129,7 @@ def _topic_image_query(title: str, summary: str = "", *, max_terms: int = 8) -> 
     seen: set[str] = set()
     for token in re.findall(r"[A-Za-z0-9가-힣]+(?:['’][A-Za-z0-9가-힣]+)?", f"{title} {summary}"):
         key = token.casefold()
-        if key in stop_words or len(token) < 2 or key in seen:
+        if key in stop_words or (len(token) < 2 and not token.isdigit()) or key in seen:
             continue
         seen.add(key)
         tokens.append(token)
