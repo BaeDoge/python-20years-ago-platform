@@ -96,6 +96,9 @@ class Database:
             self.conn.execute(
                 "ALTER TABLE image_assets ADD COLUMN category TEXT NOT NULL DEFAULT 'unknown'"
             )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_image_assets_category ON image_assets(category)"
+        )
         self.conn.commit()
 
     def close(self) -> None:
