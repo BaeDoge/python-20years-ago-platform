@@ -130,5 +130,5 @@ def run_source_diagnostics() -> bool:
             print(f"  조치: {_failure_hint(exc)}")
 
     success_count = sum(1 for ok, _ in results.values() if ok)
-    print(f"진단 결과: {success_count}/2개 외부 소스 연결 성공")
-    return success_count == 2
+    print(f"진단 결과: {success_count}/{len(checks)}개 활성 외부 소스 연결 성공")
+    return success_count == len(checks)
