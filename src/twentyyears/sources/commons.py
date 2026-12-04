@@ -55,7 +55,7 @@ class CommonsCollector:
             "format": "json",
             "formatversion": 2,
         }
-        response = self.session.get(API_URL, params=params, timeout=40)
+        response = self.session.get(API_URL, params=params, timeout=(5, 18))
         response.raise_for_status()
         payload = response.json()
         pages = payload.get("query", {}).get("pages", [])
@@ -115,7 +115,7 @@ class CommonsCollector:
         if not asset.get("license_allowed"):
             raise ValueError("라이선스 자동 허용 대상으로 확인되지 않아 다운로드하지 않습니다.")
         destination_dir.mkdir(parents=True, exist_ok=True)
-        response = self.session.get(asset["image_url"], timeout=60, stream=True)
+        response = self.session.get(asset["image_url"], timeout=(5, 40), stream=True)
         response.raise_for_status()
         content_type = response.headers.get("Content-Type", "").lower()
         if not content_type.startswith("image/"):
