@@ -69,7 +69,7 @@ HTTPS_PROXY=http://proxy.company.local:8080
 HTTP_PROXY=http://proxy.company.local:8080
 ```
 
-외부 API 연결 시간이 부족한 경우 다음 값을 조정할 수 있습니다.
+회사 방화벽에서 `archive.org` 연결이 차단된 경우 `.env`에서 `ENABLE_INTERNET_ARCHIVE=false`로 설정할 수 있습니다. 이 경우 메뉴 1과 메뉴 2는 Internet Archive 요청을 건너뛰고 Commons만 조회하며, 불필요한 연결 시간 초과를 반복하지 않습니다. 다시 허용된 네트워크에서 실행할 때는 `true`로 되돌리면 됩니다.\n\n외부 API 연결 시간이 부족한 경우 다음 값을 조정할 수 있습니다.
 
 ```dotenv
 SOURCE_CONNECT_TIMEOUT_SECONDS=10
@@ -77,7 +77,7 @@ SOURCE_READ_TIMEOUT_SECONDS=30
 SOURCE_IMAGE_READ_TIMEOUT_SECONDS=60
 ```
 
-메뉴 5는 두 API에 결과를 저장하지 않는 가벼운 HTTPS 요청을 보내고 실패 원인을 구분합니다. `SOURCE_SSL_VERIFY` 설정도 표시하며, `false`일 때는 인증서 검증이 생략된다는 경고를 보여줍니다.
+메뉴 5는 활성화된 외부 API에 결과를 저장하지 않는 가벼운 HTTPS 요청을 보내고 실패 원인을 구분합니다. `ENABLE_INTERNET_ARCHIVE=false`이면 Archive 진단도 건너뜁니다. `SOURCE_SSL_VERIFY` 설정도 표시하며, `false`일 때는 인증서 검증이 생략된다는 경고를 보여줍니다.
 
 - 인증서 오류: 시스템 인증서 저장소 또는 IT가 제공한 CA 번들 확인
 - 프록시 오류: 프록시 주소 및 인증 정책 확인
@@ -132,7 +132,7 @@ data/inbox/
 
 - 초기 자동 허용은 Public Domain/CC0/CC BY/CC BY-SA allowlist 기준입니다.
 - NC/ND/GFDL/미확인 라이선스는 자동 다운로드 대상에서 제외합니다.
-- 자동 준비된 사진도 촬영일은 기본적으로 미확인입니다. 실제 당시 현장 사진이라고 단정하지 않고 자료 이미지로 다룹니다.
+- 자동 다운로드는 이번 실행에서 새로 수집한 선택 분야 이미지 중 촬영연도 메타데이터가 목표 연도와 일치하는 후보만 대상으로 합니다. 날짜 정보가 없거나 다른 연도인 이미지는 자동 다운로드에서 제외합니다. 연도 메타데이터 역시 실제 촬영을 증명하지는 않으므로 최종 검수가 필요합니다.
 - 최종 카드뉴스를 확인할 때 이미지의 실제 내용, 주제 적합성, 저작자 및 라이선스 표기를 확인하세요.
 - CC BY-SA 등 ShareAlike 조건은 해당 조건을 준수해야 합니다.
 
