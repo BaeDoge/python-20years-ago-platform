@@ -397,18 +397,21 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     print(f"준비 결과: CSV 신규 {imported}개 / 날짜 합의 {verified}개 / 보류 {held}개 / 이미지 다운로드 {downloaded}개")
     generated = 0
     for category in categories:
-        draft_id = cmd_draft(argparse.Namespace(target_date=target_date, category=category))
-        if draft_id is None:
-            continue
-        check_db, _ = _db()
-        rows = check_db.rows("SELECT status FROM drafts WHERE id=?", (draft_id,))
-        status = rows[0]["status"] if rows else "UNKNOWN"
-        check_db.close()
-        if status == "REVIEWED":
-            cmd_render(argparse.Namespace(draft_id=draft_id))
-            generated += 1
-        else:
-            print(f"[{category}] LLM 검수 보류. 카드 이미지는 생성하지 않았습니다.")
+        try:
+            draft_id = cmd_draft(argparse.Namespace(target_date=target_date, category=category))
+            if draft_id is None:
+                continue
+            check_db, _ = _db()
+            rows = check_db.rows("SELECT status FROM drafts WHERE id=?", (draft_id,))
+            status = rows[0]["status"] if rows else "UNKNOWN"
+            check_db.close()
+            if status == "REVIEWED":
+                cmd_render(argparse.Namespace(draft_id=draft_id))
+                generated += 1
+            else:
+                print(f"[{category}] LLM 검수 보류. 카드 이미지는 생성하지 않았습니다.")
+        except Exception as exc:
+            print(f"[{category}] 처리 중 오류가 발생해 다음 분야로 넘어갑니다: {exc}")
     print(f"자동 제작 완료: {generated}/{len(categories)}개 분야 카드뉴스 생성")
 
 
