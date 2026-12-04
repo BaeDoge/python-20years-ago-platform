@@ -32,29 +32,24 @@ CATEGORY_PAGES: dict[str, tuple[str, ...]] = {
     "music": (
         "2006_in_South_Korean_music",
         "2006_in_music",
-        "List_of_2006_albums",
-        "December_4",
     ),
     "entertainment": (
         "List_of_South_Korean_films_of_2006",
         "2006_in_video_games",
-        "December_4",
     ),
     "sports": (
         "December_2006_in_sports",
         "2006_in_South_Korean_football",
         "2006_in_sports",
-        "December_4",
     ),
     "technology": (
         "2006_in_science",
         "2006_in_video_games",
-        "December_4",
     ),
     "lifestyle": (
         "2006_in_South_Korea",
+        "2006_in_South_Korean_music",
         "2006_in_music",
-        "December_4",
     ),
 }
 
