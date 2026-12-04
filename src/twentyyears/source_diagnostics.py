@@ -8,7 +8,7 @@ from typing import Any
 import requests
 
 from .config import get_settings
-from .network import image_timeout, source_timeout, ssl_verify
+from .network import image_timeout, internet_archive_enabled, source_timeout, ssl_verify
 
 ARCHIVE_URL = "https://archive.org/advancedsearch.php"
 COMMONS_URL = "https://commons.wikimedia.org/w/api.php"
@@ -72,20 +72,32 @@ def run_source_diagnostics() -> bool:
     if ca_bundle and not Path(ca_bundle).expanduser().is_file():
         print("  경고: 지정한 CA 번들 파일 경로가 존재하지 않습니다.")
     print(f"- HTTPS 프록시 환경변수: {'설정됨' if proxy_enabled else '설정되지 않음'}")
+    archive_status = "예" if internet_archive_enabled() else "아니요"
+    print(f"- Internet Archive 사용: {archive_status}")
     print(f"- 자동 수집 타임아웃: 연결 {source_timeout()[0]}초 / 응답 {source_timeout()[1]}초")
     print(f"- 이미지 다운로드 타임아웃: 연결 {image_timeout()[0]}초 / 응답 {image_timeout()[1]}초")
     print("- API 호출은 결과를 저장하지 않는 연결 테스트입니다.")
 
-    checks = {
-        "Internet Archive": (
-            ARCHIVE_URL,
-            {"q": "identifier:*", "rows": 0, "output": "json"},
-        ),
-        "Wikimedia Commons": (
-            COMMONS_URL,
-            {"action": "query", "meta": "siteinfo", "siprop": "general", "format": "json"},
-        ),
-    }
+    archive_enabled = internet_archive_enabled()
+    if archive_enabled:
+        checks = {
+            "Internet Archive": (
+                ARCHIVE_URL,
+                {"q": "identifier:*", "rows": 0, "output": "json"},
+            ),
+            "Wikimedia Commons": (
+                COMMONS_URL,
+                {"action": "query", "meta": "siteinfo", "siprop": "general", "format": "json"},
+            ),
+        }
+    else:
+        print("- Internet Archive: ENABLE_INTERNET_ARCHIVE=false 설정으로 진단 생략")
+        checks = {
+            "Wikimedia Commons": (
+                COMMONS_URL,
+                {"action": "query", "meta": "siteinfo", "siprop": "general", "format": "json"},
+            ),
+        }
     results: dict[str, tuple[bool, str]] = {}
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = {
