@@ -31,30 +31,7 @@ The default target date is calculated in Korea Standard Time (KST), twenty calen
 
 ## Workflow
 
-~~~text
-Collect records and image candidates
-              |
-              v
-Import and deduplicate source metadata
-              |
-              v
-Classify pending dates with two LLM roles
-              |
-              v
-Select records and licence-eligible images
-              |
-              v
-Draft a multi-card story
-              |
-              v
-Independent review and revision
-              |
-              v
-Render approved PNG cards and sources.json
-              |
-              v
-Review the final output
-~~~
+![Editorial card-news pipeline](docs/diagrams/editorial-card-pipeline.svg)
 
 ## Requirements
 
