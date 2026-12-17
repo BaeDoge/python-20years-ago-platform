@@ -6,6 +6,10 @@
 
 The default target date is calculated in Korea Standard Time (KST), twenty calendar years before the current date.
 
+![Card-news generation workspace](docs/images/20years-workspace.png)
+
+*Working view of the node-based image-generation and card composition workflow.*
+
 ## Features
 
 - Collects historical records from Internet Archive and images from Wikimedia Commons.
