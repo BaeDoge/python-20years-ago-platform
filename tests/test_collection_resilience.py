@@ -4,142 +4,207 @@ from twentyyears import cli
 from twentyyears.db import Database
 
 
-def test_collection_continues_to_commons_when_archive_fails(tmp_path, monkeypatch):
-    monkeypatch.delenv("ENABLE_INTERNET_ARCHIVE", raising=False)
+def _wiki_record(category="history", fingerprint="wiki-test-1", *, accuracy="PENDING"):
+    return {
+        "fingerprint": fingerprint,
+        "category": category,
+        "title": "A dated historical event",
+        "summary": "A notable event happened on the target date.",
+        "publisher": "Wikipedia community",
+        "source_name": "WIKIPEDIA",
+        "source_url": "https://en.wikipedia.org/wiki/December_4",
+        "event_date": "2006-12-04",
+        "date_accuracy": accuracy,
+        "verification_source_url": "https://en.wikipedia.org/wiki/December_4",
+        "tags_json": '["Wikipedia"]',
+        "raw_json": "{}",
+    }
+
+
+def test_wikipedia_records_are_saved_without_searching_commons_before_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_INTERNET_ARCHIVE", "false")
+
+    class WorkingWikipedia:
+        def __init__(self, user_agent):
+            pass
+
+        def search(self, target_date, category, limit):
+            return [_wiki_record(category)]
+
+    class CommonsMustWaitForDateReview:
+        calls = []
+
+        def __init__(self, user_agent):
+            pass
+
+        def search(self, query, limit, category, related_record_id=None):
+            self.calls.append((query, limit, category, related_record_id))
+            return []
+
+    monkeypatch.setattr(cli, "WikipediaCollector", WorkingWikipedia)
+    monkeypatch.setattr(cli, "CommonsCollector", CommonsMustWaitForDateReview)
+
+    db = Database(tmp_path / "wiki-first.db")
+    db.initialize()
+    settings = SimpleNamespace(commons_user_agent="test-agent")
+
+    archive_count, text_count, failures = cli.collect_category_sources(
+        db, settings, "2006-12-04", ["history"]
+    )
+
+    assert archive_count == 0
+    assert text_count == 1
+    assert failures == []
+    assert CommonsMustWaitForDateReview.calls == []
+    assert db.rows("SELECT date_accuracy FROM records WHERE source_name='WIKIPEDIA'")[0]["date_accuracy"] == "PENDING"
+    db.close()
+
+
+def test_wikipedia_text_is_kept_when_archive_times_out(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_INTERNET_ARCHIVE", "true")
+
+    class WorkingWikipedia:
+        def __init__(self, user_agent):
+            pass
+
+        def search(self, target_date, category, limit):
+            return [_wiki_record(category, "wiki-when-archive-fails")]
+
     class BrokenArchive:
         def __init__(self, user_agent):
             pass
 
         def search(self, query, year, rows, category):
-            raise TimeoutError("archive timed out")
+            raise TimeoutError("archive blocked")
 
-    class WorkingCommons:
-        def __init__(self, user_agent):
-            pass
-
-        def search(self, query, limit, category="unknown"):
-            return []
-
+    monkeypatch.setattr(cli, "WikipediaCollector", WorkingWikipedia)
     monkeypatch.setattr(cli, "InternetArchiveCollector", BrokenArchive)
-    monkeypatch.setattr(cli, "CommonsCollector", WorkingCommons)
 
-    db = Database(tmp_path / "test.db")
+    db = Database(tmp_path / "wiki-survives-archive-failure.db")
     db.initialize()
     settings = SimpleNamespace(commons_user_agent="test-agent")
 
-    records, images, failures = cli.collect_category_sources(
+    archive_count, text_count, failures = cli.collect_category_sources(
         db, settings, "2006-12-04", ["history"]
     )
 
-    assert records == 0
-    assert images == 0
+    assert archive_count == 0
+    assert text_count == 1
     assert len(failures) == 1
     assert "Internet Archive" in failures[0]
+    assert db.rows("SELECT title FROM records WHERE source_name='WIKIPEDIA'")[0]["title"] == "A dated historical event"
     db.close()
 
 
-def test_collection_saves_archive_results_when_commons_fails(tmp_path, monkeypatch):
-    monkeypatch.delenv("ENABLE_INTERNET_ARCHIVE", raising=False)
-    class WorkingArchive:
+def test_topic_images_are_searched_and_persisted_only_after_date_review(tmp_path, monkeypatch):
+    class TopicCommons:
+        calls = []
+
         def __init__(self, user_agent):
             pass
 
-        def search(self, query, year, rows, category):
+        def search(self, query, limit, category, related_record_id=None):
+            self.calls.append((query, limit, category, related_record_id))
             return [{
-                "fingerprint": "archive-test-1",
+                "fingerprint": "commons-linked-image",
+                "title": "A dated historical event archival photograph",
+                "description": "A related visual reference.",
+                "source_name": "WIKIMEDIA_COMMONS",
                 "category": category,
-                "title": "Sample archived item",
-                "source_name": "INTERNET_ARCHIVE",
-                "source_url": "https://archive.org/details/sample",
-                "date_accuracy": "UNKNOWN",
-                "tags_json": "[]",
+                "related_record_id": related_record_id,
+                "source_page_url": "https://commons.wikimedia.org/wiki/File:Example.jpg",
+                "image_url": "https://upload.wikimedia.org/example.jpg",
+                "license_allowed": 1,
+                "approved_for_use": 0,
+                "image_date_status": "UNVERIFIED",
                 "raw_json": "{}",
             }]
 
-    class BrokenCommons:
-        def __init__(self, user_agent):
-            pass
-
-        def search(self, query, limit, category="unknown"):
-            raise TimeoutError("commons timed out")
-
-    monkeypatch.setattr(cli, "InternetArchiveCollector", WorkingArchive)
-    monkeypatch.setattr(cli, "CommonsCollector", BrokenCommons)
-
-    db = Database(tmp_path / "test.db")
+    monkeypatch.setattr(cli, "CommonsCollector", TopicCommons)
+    db = Database(tmp_path / "linked-image.db")
     db.initialize()
+    record = _wiki_record("history", "wiki-image-topic", accuracy="EXACT")
+    assert db.insert_record(record) is True
+    record_id = db.rows(
+        "SELECT id FROM records WHERE fingerprint=?", ("wiki-image-topic",)
+    )[0]["id"]
+
     settings = SimpleNamespace(commons_user_agent="test-agent")
+    image_count, failures = cli.collect_topic_images(db, settings, "2006-12-04", ["history"])
 
-    records, images, failures = cli.collect_category_sources(
-        db, settings, "2006-12-04", ["history"]
-    )
-
-    assert records == 1
-    assert images == 0
-    assert len(failures) == 1
-    assert "Wikimedia Commons" in failures[0]
-    assert db.rows("SELECT title FROM records")[0]["title"] == "Sample archived item"
-    db.close()
-
-
-
-def test_commons_images_are_saved_with_their_category(tmp_path):
-    db = Database(tmp_path / "category.db")
-    db.initialize()
-    item = {
-        "fingerprint": "image-category-test",
-        "title": "Seoul 2006 image",
-        "source_name": "WIKIMEDIA_COMMONS",
-        "category": "history",
-        "source_page_url": "https://commons.wikimedia.org/wiki/File:Seoul.jpg",
-        "image_url": "https://upload.wikimedia.org/seoul.jpg",
-        "license_allowed": 1,
-        "approved_for_use": 0,
-        "image_date_status": "UNVERIFIED",
-        "raw_json": "{}",
-    }
-
-    assert db.insert_image(item) is True
-    row = db.rows("SELECT category FROM image_assets WHERE fingerprint=?", ("image-category-test",))[0]
+    assert image_count == 1
+    assert failures == []
+    assert TopicCommons.calls == [
+        ("dated historical event notable happened target date", 5, "history", record_id)
+    ]
+    row = db.rows(
+        "SELECT category, related_record_id FROM image_assets WHERE fingerprint=?",
+        ("commons-linked-image",),
+    )[0]
     assert row["category"] == "history"
+    assert row["related_record_id"] == record_id
     db.close()
 
 
-def test_collection_skips_archive_when_disabled(tmp_path, monkeypatch):
-    class ArchiveMustNotRun:
+def test_pending_records_do_not_trigger_topic_image_search(tmp_path, monkeypatch):
+    class CommonsMustNotRun:
         def __init__(self, user_agent):
-            raise AssertionError("Archive was disabled")
+            raise AssertionError("Commons must wait until records pass date triage")
 
-    class WorkingCommons:
-        def __init__(self, user_agent):
-            pass
-
-        def search(self, query, limit, category="unknown"):
-            return []
-
-    monkeypatch.setenv("ENABLE_INTERNET_ARCHIVE", "false")
-    monkeypatch.setattr(cli, "InternetArchiveCollector", ArchiveMustNotRun)
-    monkeypatch.setattr(cli, "CommonsCollector", WorkingCommons)
-
-    db = Database(tmp_path / "disabled-archive.db")
+    monkeypatch.setattr(cli, "CommonsCollector", CommonsMustNotRun)
+    db = Database(tmp_path / "pending-record.db")
     db.initialize()
-    settings = SimpleNamespace(commons_user_agent="test-agent")
+    assert db.insert_record(_wiki_record("history", "pending-topic", accuracy="PENDING"))
 
-    records, images, failures = cli.collect_category_sources(
-        db, settings, "2006-12-04", ["history"]
+    image_count, failures = cli.collect_topic_images(
+        db, SimpleNamespace(commons_user_agent="test-agent"), "2006-12-04", ["history"]
     )
 
-    assert records == 0
-    assert images == 0
+    assert image_count == 0
     assert failures == []
     db.close()
 
 
-def test_image_auto_use_requires_exact_target_day():
-    from twentyyears.cli import _image_date_matches_target
+def test_archive_can_be_skipped_and_no_images_are_searched_without_text_records(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_INTERNET_ARCHIVE", "false")
 
-    assert _image_date_matches_target("2006-12-04 15:30:00", "2006-12-04")
-    assert _image_date_matches_target("2006:12:04 15:30:00", "2006-12-04")
-    assert not _image_date_matches_target("2006-12-05 15:30:00", "2006-12-04")
-    assert not _image_date_matches_target("2006-12-04", "2006-12-05")
-    assert not _image_date_matches_target("", "2006-12-04")
+    class WorkingWikipedia:
+        def __init__(self, user_agent):
+            pass
+
+        def search(self, target_date, category, limit):
+            return []
+
+    class ArchiveMustNotRun:
+        def __init__(self, user_agent):
+            raise AssertionError("Archive was disabled")
+
+    class CommonsMustNotRun:
+        def __init__(self, user_agent):
+            raise AssertionError("Commons must wait for date-approved topics")
+
+    monkeypatch.setattr(cli, "WikipediaCollector", WorkingWikipedia)
+    monkeypatch.setattr(cli, "InternetArchiveCollector", ArchiveMustNotRun)
+    monkeypatch.setattr(cli, "CommonsCollector", CommonsMustNotRun)
+
+    db = Database(tmp_path / "disabled-providers.db")
+    db.initialize()
+    settings = SimpleNamespace(commons_user_agent="test-agent")
+
+    archive_count, text_count, failures = cli.collect_category_sources(
+        db, settings, "2006-12-04", ["history"]
+    )
+    image_count, image_failures = cli.collect_topic_images(db, settings, "2006-12-04", ["history"])
+
+    assert archive_count == text_count == image_count == 0
+    assert failures == []
+    assert image_failures == []
+    db.close()
+
+
+
+def test_topic_image_query_uses_subject_terms_not_stop_words():
+    assert cli._topic_image_query(
+        "South Korea 3–1 Malaysia in men's team semifinals",
+        "Badminton at the Asian Games 2006",
+    ) == "South Korea 3 1 Malaysia men's team semifinals"

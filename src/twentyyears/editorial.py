@@ -20,7 +20,8 @@ SYSTEM_PROMPT = """너는 '20years-ago'의 역사 콘텐츠 편집자다.
 7. 정치·사회 단신, 저관심 사건, 선정적 사고·범죄, 중복 소재는 추억형 콘텐츠로 부적합하면 제외한다.
 8. 원문 기사의 문장을 길게 복제하지 않는다. 짧고 자연스러운 재서술로 작성한다.
 9. 이미지 asset은 제공된 licensed_images 안에서만 선택하고 image_asset_id를 사용한다. 적절한 사진이 없으면 null로 둔다. 사진이 없다고 AI가 실제 사진을 대체하는 것처럼 표현하지 않는다.
-10. 사진의 촬영일이 확인되지 않았다면 사진을 해당 날짜의 실제 현장 사진이라고 설명하지 않는다. 사진의 제목/설명만으로 연도나 사건을 추정하지 않는다.
+10. related_record_id가 있는 이미지는 해당 record ID를 evidence_record_ids에 포함한 슬라이드에서만 사용한다. 관련 소재를 설명하는 참고 이미지로만 사용한다.
+11. 촬영일이 UNVERIFIED이면 같은 날짜의 실제 현장 사진이라고 설명하지 않는다. 필요하면 image_caption에 '자료 이미지'라고 표시하고, 사진 제목/설명만으로 연도나 사건을 추정하지 않는다.
 
 출력은 JSON 객체 하나만 반환한다. 스키마:
 {
@@ -54,7 +55,7 @@ def build_draft(client: LLMClient, target_date: str, category: str, records: lis
         "category_label": CATEGORIES.get(category, category),
         "source_records": records,
         "licensed_images": [
-            {k: img.get(k) for k in ["id", "title", "description", "source_page_url", "artist", "license_short", "license_url", "local_path", "license_reason", "image_taken_at", "image_date_status"]}
+            {k: img.get(k) for k in ["id", "title", "description", "source_page_url", "related_record_id", "artist", "license_short", "license_url", "local_path", "license_reason", "image_taken_at", "image_date_status"]}
             for img in images if img.get("license_allowed") and img.get("approved_for_use")
         ],
         "selection_instruction": "가능한 경우 이 카테고리에서 가장 흥미롭고 검증이 탄탄한 1~3개 소재를 선택하되, 빈약하면 status를 insufficient_evidence로 반환한다.",
@@ -140,6 +141,9 @@ def validate_draft(data: dict[str, Any], target_date: str, category: str,
                 raise ValueError(f"허용된 이미지 목록에 없는 image_asset_id: {image_id}")
             if not image.get("license_allowed") or not image.get("approved_for_use") or not image.get("local_path"):
                 raise ValueError(f"{idx}번 슬라이드의 이미지는 라이선스·내용 검수 및 다운로드가 끝나지 않았습니다.")
+            related_record_id = image.get("related_record_id")
+            if related_record_id is not None and int(related_record_id) not in {int(value) for value in used_ids}:
+                raise ValueError(f"{idx}번 슬라이드의 이미지는 연결된 원본 기록을 근거로 인용해야 합니다.")
 
 
 REVIEW_PROMPT = """너는 20years-ago의 독립적인 사실 검수자다. 작성자와 다른 관점에서 원본 source_records와 draft를 대조하라.
@@ -150,7 +154,7 @@ REVIEW_PROMPT = """너는 20years-ago의 독립적인 사실 검수자다. 작�
 3. EXACT는 event_date가 target_date와 정확히 같은 자료에만 허용한다. PERIOD는 기간을 정확히 표기해야 한다.
 4. 원문 기사 문장을 과도하게 복제하거나 출처를 임의로 만들어내지 않았는지 확인한다.
 5. 저관심 단신, 선정적 소재, 중복 소재, 억지로 향수를 유도하는 표현을 지적한다.
-6. 이미지가 licensed_images에 존재하는지, 승인된 이미지인지, 촬영일이 UNVERIFIED인데 2006년 실제 사진이라고 단정하지 않았는지 확인한다.
+6. 이미지가 licensed_images에 존재하는지, 승인된 이미지인지, related_record_id가 슬라이드의 evidence_record_ids에 포함되는지 확인한다. 촬영일이 UNVERIFIED이면 2006년 실제 현장 사진이라고 단정하지 않았는지 확인한다.
 7. 자료가 부족하면 PASS하지 않는다.
 
 반환은 JSON 객체 하나만: {
@@ -170,7 +174,7 @@ def review_draft(client: LLMClient, target_date: str, category: str, records: li
         "category": category,
         "source_records": records,
         "licensed_images": [
-            {k: img.get(k) for k in ["id", "title", "description", "source_page_url", "artist", "license_short", "license_url", "approved_for_use", "image_taken_at", "image_date_status"]}
+            {k: img.get(k) for k in ["id", "title", "description", "source_page_url", "related_record_id", "artist", "license_short", "license_url", "approved_for_use", "image_taken_at", "image_date_status"]}
             for img in images if img.get("license_allowed") and img.get("approved_for_use")
         ],
         "draft": draft,
@@ -254,7 +258,7 @@ def revise_draft(client: LLMClient, target_date: str, category: str,
         "licensed_images": [
             {key: image.get(key) for key in (
                 "id", "title", "description", "source_page_url", "artist",
-                "license_short", "license_url", "local_path", "image_taken_at",
+                "license_short", "license_url", "local_path", "related_record_id", "image_taken_at",
                 "image_date_status"
             )}
             for image in images if image.get("license_allowed") and image.get("approved_for_use")

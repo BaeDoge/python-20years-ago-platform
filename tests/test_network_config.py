@@ -54,9 +54,27 @@ def test_ssl_verification_defaults_to_enabled(monkeypatch):
 
 
 def test_ssl_verification_can_be_disabled_explicitly(monkeypatch):
+    import twentyyears.network as network
+
+    monkeypatch.setattr(network, "_INSECURE_SSL_WARNING_EMITTED", False)
     monkeypatch.setenv("SOURCE_SSL_VERIFY", "false")
     with pytest.warns(RuntimeWarning, match="TLS server certificates and hostnames are NOT verified"):
         assert ssl_verify() is False
+    assert network._INSECURE_SSL_WARNING_EMITTED is True
+
+
+def test_insecure_ssl_warning_is_not_repeated_for_each_collector(monkeypatch):
+    import warnings
+    import twentyyears.network as network
+
+    monkeypatch.setattr(network, "_INSECURE_SSL_WARNING_EMITTED", False)
+    monkeypatch.setenv("SOURCE_SSL_VERIFY", "false")
+    with pytest.warns(RuntimeWarning):
+        CommonsCollector("test-agent")
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        InternetArchiveCollector("test-agent")
+    assert not captured
 
 
 def test_invalid_ssl_verification_value_fails_closed(monkeypatch):
@@ -66,11 +84,12 @@ def test_invalid_ssl_verification_value_fails_closed(monkeypatch):
 
 
 def test_collectors_apply_ssl_verification_setting(monkeypatch):
+    import twentyyears.network as network
+
+    monkeypatch.setattr(network, "_INSECURE_SSL_WARNING_EMITTED", True)
     monkeypatch.setenv("SOURCE_SSL_VERIFY", "false")
-    with pytest.warns(RuntimeWarning):
-        commons = CommonsCollector("test-agent")
-    with pytest.warns(RuntimeWarning):
-        archive = InternetArchiveCollector("test-agent")
+    commons = CommonsCollector("test-agent")
+    archive = InternetArchiveCollector("test-agent")
     assert commons.session.verify is False
     assert archive.session.verify is False
 

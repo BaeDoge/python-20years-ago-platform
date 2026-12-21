@@ -128,6 +128,18 @@ def render_slide(settings: Settings, draft: dict[str, Any], slide: dict[str, Any
         canvas.paste(image, (82, y))
         y += 440
         caption = slide.get("image_caption") or (asset.get("title") if asset else "")
+        if asset:
+            image_date_status = asset.get("image_date_status") or "UNVERIFIED"
+            image_notes = {
+                "VERIFIED_TARGET_DATE": "",
+                "VERIFIED_2006": "자료 이미지 · 2006년 촬영",
+                "VERIFIED_OTHER": "자료 이미지 · 다른 연도 촬영",
+                "NOT_RELEVANT": "참고 이미지",
+                "UNVERIFIED": "자료 이미지 · 촬영일 미확인",
+            }
+            note = image_notes.get(image_date_status, "자료 이미지 · 촬영일 미확인")
+            if note:
+                caption = f"{caption} | {note}" if caption else note
         if caption:
             draw.text((84, y - 18), str(caption)[:100], font=small_font, fill=MUTED)
             y += 28

@@ -12,4 +12,4 @@ from .network import enable_system_cert_store
 # Run before any source module imports requests/urllib3.
 SYSTEM_CERT_STORE_ENABLED = enable_system_cert_store()
 
-__version__ = "0.1.0"
+__version__ = "0.4.0"

@@ -12,6 +12,7 @@ from .network import image_timeout, internet_archive_enabled, source_timeout, ss
 
 ARCHIVE_URL = "https://archive.org/advancedsearch.php"
 COMMONS_URL = "https://commons.wikimedia.org/w/api.php"
+WIKIPEDIA_URL = "https://en.wikipedia.org/w/api.php"
 
 
 def _probe(url: str, params: dict[str, Any], user_agent: str, verify: bool) -> int:
@@ -79,27 +80,25 @@ def run_source_diagnostics() -> bool:
     print("- API 호출은 결과를 저장하지 않는 연결 테스트입니다.")
 
     archive_enabled = internet_archive_enabled()
+    checks = {
+        "Wikipedia": (
+            WIKIPEDIA_URL,
+            {"action": "query", "meta": "siteinfo", "siprop": "general", "format": "json"},
+        ),
+        "Wikimedia Commons": (
+            COMMONS_URL,
+            {"action": "query", "meta": "siteinfo", "siprop": "general", "format": "json"},
+        ),
+    }
     if archive_enabled:
-        checks = {
-            "Internet Archive": (
-                ARCHIVE_URL,
-                {"q": "identifier:*", "rows": 0, "output": "json"},
-            ),
-            "Wikimedia Commons": (
-                COMMONS_URL,
-                {"action": "query", "meta": "siteinfo", "siprop": "general", "format": "json"},
-            ),
-        }
+        checks["Internet Archive"] = (
+            ARCHIVE_URL,
+            {"q": "identifier:*", "rows": 0, "output": "json"},
+        )
     else:
         print("- Internet Archive: ENABLE_INTERNET_ARCHIVE=false 설정으로 진단 생략")
-        checks = {
-            "Wikimedia Commons": (
-                COMMONS_URL,
-                {"action": "query", "meta": "siteinfo", "siprop": "general", "format": "json"},
-            ),
-        }
     results: dict[str, tuple[bool, str]] = {}
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    with ThreadPoolExecutor(max_workers=min(3, len(checks))) as executor:
         futures = {
             executor.submit(_probe, url, params, settings.commons_user_agent, verify_enabled): name
             for name, (url, params) in checks.items()

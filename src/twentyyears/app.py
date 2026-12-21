@@ -100,7 +100,7 @@ def _print_menu(target_date: str) -> None:
     print(f"  20years-ago  |  기준일 {target_date}")
     print("=" * 62)
     print("  1. 자동 제작 실행 (자료 정리 → LLM 상호검수 → 카드뉴스)")
-    print("  2. 자료 수집 (Internet Archive + Wikimedia Commons)")
+    print("  2. 자료 수집 (날짜별 텍스트 기록 + 주제별 이미지)")
     print("  3. 최종 카드뉴스 폴더 열기")
     print("  4. OmniRoute 모델 연결 점검")
     print("  5. 외부 자료 소스 연결 진단 (인증서 / 프록시 / 방화벽)")
@@ -135,7 +135,7 @@ def run_interactive() -> None:
                     continue
                 target_date = selected_date
                 category = _ask_category()
-                query = _ask("검색 키워드", f"{target_date[:4]} South Korea {CATEGORIES[category]}")
+                query = _ask("추가 검색 키워드 (Archive/수동 이미지 검색)", f"{target_date[:4]} South Korea {CATEGORIES[category]}")
                 limit = _ask_int("자료 검색 개수", default=30)
                 image_limit = _ask_int("이미지 검색 개수", default=20)
                 _run([

@@ -50,6 +50,6 @@ def get_settings() -> Settings:
         font_path=os.getenv("FONT_PATH", r"C:\Windows\Fonts\malgun.ttf"),
         commons_user_agent=os.getenv(
             "COMMONS_USER_AGENT",
-            "20years-ago/0.1 (personal archival research; contact: unspecified@example.com)",
+            "20years-ago/0.4 (https://github.com/BaeDoge/python-20years-ago-platform/issues)",
         ),
     )

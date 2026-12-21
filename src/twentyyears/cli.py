@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,7 @@ from .renderer import render_slide
 from .sources.commons import CommonsCollector
 from .sources.csv_importer import import_csv
 from .sources.internet_archive import InternetArchiveCollector
+from .sources.wikipedia import WikipediaCollector
 
 
 def default_target_date() -> str:
@@ -34,36 +36,24 @@ def _db() -> tuple[Database, object]:
     return db, settings
 
 
-def _image_date_matches_target(value: object, target_date: str) -> bool:
-    """Require an image timestamp whose calendar date matches the card date."""
-    date_text = str(value or "").strip()[:10].replace(":", "-").replace("/", "-")
-    return date_text == target_date
-
-
 AUTO_SEARCH_TERMS = {
     "history": {
         "archive": '"South Korea" OR Seoul OR Korea OR "historical event"',
-        "commons": "South Korea 2006 history event",
     },
     "music": {
         "archive": '"Korean music" OR K-pop OR singer OR album',
-        "commons": "South Korea 2006 singer music concert",
     },
     "entertainment": {
         "archive": '"Korean television" OR drama OR film OR actor',
-        "commons": "South Korea 2006 television drama film",
     },
     "sports": {
         "archive": '"South Korea sports" OR football OR baseball OR athlete',
-        "commons": "South Korea 2006 football baseball sports",
     },
     "technology": {
         "archive": '"South Korea technology" OR mobile phone OR internet OR computer',
-        "commons": "South Korea 2006 mobile phone computer technology",
     },
     "lifestyle": {
         "archive": '"South Korea culture" OR fashion OR food OR Seoul',
-        "commons": "South Korea 2006 street fashion daily life",
     },
 }
 
@@ -75,60 +65,148 @@ def collect_category_sources(
     categories: list[str],
     *,
     archive_limit: int = 15,
-    image_limit: int = 12,
 ) -> tuple[int, int, list[str]]:
-    """Collect archive records and Commons images independently and in parallel.
-
-    One unavailable provider must not prevent the other provider or categories
-    from being collected. Database writes happen on the calling thread only.
-    """
+    """Collect candidate text records only. Do not search images before date review."""
     year = int(target_date[:4])
     jobs: dict[Any, tuple[str, str]] = {}
     archive_count = 0
-    image_count = 0
+    text_count = 0
     failures: list[str] = []
+
+    def search_wikipedia(category: str) -> list[dict[str, Any]]:
+        collector = WikipediaCollector(settings.commons_user_agent)
+        return collector.search(target_date, category, limit=40)
 
     def search_archive(category: str, query: str) -> list[dict[str, Any]]:
         collector = InternetArchiveCollector(settings.commons_user_agent)
         return collector.search(query, year, archive_limit, category)
 
-    def search_commons(category: str, query: str) -> list[dict[str, Any]]:
-        collector = CommonsCollector(settings.commons_user_agent)
-        return collector.search(query, image_limit, category)
-
     archive_enabled = internet_archive_enabled()
-    print("자료 소스별 검색을 병렬 실행합니다. 한 소스가 실패해도 나머지는 계속됩니다.")
+    print("분야별 날짜 연대기 텍스트를 수집합니다. 날짜 검수 전에는 이미지를 검색하지 않습니다.")
     if not archive_enabled:
         print("Internet Archive: .env의 ENABLE_INTERNET_ARCHIVE=false 설정으로 검색을 건너뜁니다.")
 
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(categories) * (2 if archive_enabled else 1)))) as executor:
+    # Keep automated Wikimedia traffic at three concurrent requests or fewer.
+    with ThreadPoolExecutor(max_workers=3) as executor:
         for category in categories:
-            terms = AUTO_SEARCH_TERMS[category]
+            jobs[executor.submit(search_wikipedia, category)] = (category, "wikipedia")
             if archive_enabled:
+                terms = AUTO_SEARCH_TERMS[category]
                 jobs[executor.submit(search_archive, category, terms["archive"])] = (category, "archive")
-            jobs[executor.submit(search_commons, category, terms["commons"])] = (category, "commons")
 
         for future in as_completed(jobs):
             category, source = jobs[future]
             try:
                 items = future.result()
-                if source == "archive":
+                if source == "wikipedia":
+                    inserted = sum(1 for item in items if db.insert_record(item))
+                    text_count += inserted
+                    print(f"[{category}] Wikipedia 연대기: 날짜 후보 {len(items)}개 / 신규 저장 {inserted}개")
+                else:
                     inserted = sum(1 for item in items if db.insert_record(item))
                     archive_count += inserted
                     print(f"[{category}] Internet Archive: 검색 {len(items)}개 / 신규 저장 {inserted}개")
-                else:
-                    inserted = sum(1 for item in items if db.insert_image(item))
-                    image_count += inserted
-                    allowed = sum(1 for item in items if item.get("license_allowed"))
-                    print(f"[{category}] Wikimedia Commons: 검색 {len(items)}개 / 신규 저장 {inserted}개 / 허용 라이선스 후보 {allowed}개")
             except Exception as exc:
-                label = "Internet Archive" if source == "archive" else "Wikimedia Commons"
+                label = "Wikipedia 연대기" if source == "wikipedia" else "Internet Archive"
                 message = f"[{category}] {label} 수집 실패: {type(exc).__name__}: {exc}"
                 failures.append(message)
                 print(message)
 
     db.conn.commit()
-    return archive_count, image_count, failures
+    return archive_count, text_count, failures
+
+
+def _topic_image_query(title: str, summary: str = "", *, max_terms: int = 8) -> str:
+    """Build a compact Commons search query from named topic text, not a long quote."""
+    stop_words = {
+        "a", "an", "the", "and", "or", "on", "of", "for", "to", "at", "in", "by",
+        "with", "as", "from", "after", "before", "during", "between", "is", "was",
+        "were", "are", "be", "been", "that", "this", "their", "its", "his", "her",
+        "they", "he", "she", "it", "into", "over", "under", "who", "which", "when",
+        "where", "while", "then", "than", "also", "more", "most", "some", "such",
+    }
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for token in re.findall(r"[A-Za-z0-9가-힣]+(?:['’][A-Za-z0-9가-힣]+)?", f"{title} {summary}"):
+        key = token.casefold()
+        if key in stop_words or (len(token) < 2 and not token.isdigit()) or key in seen:
+            continue
+        seen.add(key)
+        tokens.append(token)
+        if len(tokens) >= max_terms:
+            break
+    return " ".join(tokens)
+
+
+def collect_topic_images(
+    db: Database,
+    settings: object,
+    target_date: str,
+    categories: list[str],
+    *,
+    per_category_limit: int = 3,
+    image_limit: int = 5,
+) -> tuple[int, list[str]]:
+    """Search Commons only after independent LLM date review approves source records."""
+    image_count = 0
+    failures: list[str] = []
+
+    for category in categories:
+        topics = db.rows(
+            """SELECT id, title, summary, date_accuracy
+               FROM records
+               WHERE category=?
+                 AND NOT EXISTS (
+                     SELECT 1 FROM image_assets existing
+                     WHERE existing.related_record_id=records.id
+                 )
+                 AND (
+                   (date_accuracy='EXACT' AND event_date=?) OR
+                   (date_accuracy='PERIOD' AND period_start IS NOT NULL AND period_end IS NOT NULL
+                       AND period_start<=? AND period_end>=?) OR
+                   (date_accuracy='YEAR_ONLY' AND (
+                       substr(event_date,1,4)=substr(?,1,4)
+                       OR substr(published_at,1,4)=substr(?,1,4)
+                   ))
+               )
+               ORDER BY CASE date_accuracy WHEN 'EXACT' THEN 0 WHEN 'PERIOD' THEN 1 ELSE 2 END, id DESC
+               LIMIT ?""",
+            (category, target_date, target_date, target_date, target_date, target_date, per_category_limit),
+        )
+        if not topics:
+            print(f"[{category}] 날짜 검수를 통과한 주제가 없어 이미지 검색을 건너뜁니다.")
+            continue
+
+        for topic in topics:
+            title = str(topic["title"] or "").strip()
+            summary = str(topic["summary"] or "").strip()
+            if not title:
+                continue
+            # Use concise names and identifiers; quoted full sentences overconstrain Commons search.
+            query = _topic_image_query(title, summary)
+            if not query:
+                continue
+            try:
+                collector = CommonsCollector(settings.commons_user_agent)
+                items = collector.search(
+                    query,
+                    image_limit,
+                    category,
+                    related_record_id=int(topic["id"]),
+                )
+                inserted = sum(1 for item in items if db.insert_image(item))
+                image_count += inserted
+                print(
+                    f"[{category}] 검수 통과 주제 이미지: {title[:50]} "
+                    f"/ 검색 {len(items)}개 / 신규 저장 {inserted}개"
+                )
+            except Exception as exc:
+                message = f"[{category}] 주제 이미지 검색 실패({title[:40]}): {type(exc).__name__}: {exc}"
+                failures.append(message)
+                print(message)
+
+    db.conn.commit()
+    return image_count, failures
 
 
 def cmd_check_llm(args: argparse.Namespace) -> None:
@@ -338,16 +416,20 @@ def cmd_draft(args: argparse.Namespace) -> int | None:
         db.close()
         print(f"[{category}] 검증 조건을 통과한 자료가 없어 원고 생성을 건너뜁니다.")
         return None
+
     records = [dict(row) for row in rows]
+    record_ids = [int(record["id"]) for record in records]
+    placeholders = ",".join("?" for _ in record_ids)
     images = [
         dict(row) for row in db.rows(
-            """SELECT * FROM image_assets
-               WHERE category=? AND license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL
-               ORDER BY id DESC LIMIT 40""",
-            (category,),
+            f"""SELECT * FROM image_assets
+                WHERE category=? AND related_record_id IN ({placeholders})
+                  AND license_allowed=1 AND approved_for_use=1 AND local_path IS NOT NULL
+                ORDER BY id DESC LIMIT 30""",
+            (category, *record_ids),
         )
-        if _image_date_matches_target(row["image_taken_at"], target_date)
     ]
+
     writer = LLMClient(settings, profile="writer")
     reviewer = LLMClient(settings, profile="review")
     draft = build_draft(writer, target_date, category, records, images)
@@ -471,12 +553,12 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
     categories = list(CATEGORIES) if args.category == "all" else [normalize_category(args.category)]
     print(f"자동 제작 시작: 기준일={target_date} | 분야={', '.join(categories)}")
 
-    archive_count, searched_images, collection_failures = collect_category_sources(
+    archive_count, text_count, collection_failures = collect_category_sources(
         db, settings, target_date, categories
     )
     print(
-        f"온라인 수집 결과: Internet Archive 신규 {archive_count}개 / "
-        f"Commons 신규 {searched_images}개 / 소스 오류 {len(collection_failures)}건"
+        f"텍스트 수집 결과: Wikipedia 신규 {text_count}개 / "
+        f"Internet Archive 신규 {archive_count}개 / 소스 오류 {len(collection_failures)}건"
     )
 
     # Import data/inbox/<category>.csv automatically when present.
@@ -490,60 +572,62 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
             print(f"[{category}] CSV 신규 자료 {added}개")
 
     verified, held = _batch_verify_pending(db, settings, target_date, categories)
+    image_count, image_failures = collect_topic_images(db, settings, target_date, categories)
+    collection_failures.extend(image_failures)
+    print(f"날짜 검수 통과 주제의 Commons 이미지 신규 {image_count}개")
 
-    # Consider only images belonging to the selected categories.
-    # Never pull unrelated images left in the database by an earlier run.
-    placeholders = ",".join("?" for _ in categories)
-    candidates = db.rows(
-        f"""SELECT * FROM image_assets
-            WHERE category IN ({placeholders})
-              AND license_allowed=1 AND approved_for_use=0
-            ORDER BY id DESC""",
-        tuple(categories),
-    )
-    per_category: dict[str, int] = {}
-    selected_candidates = []
-    skipped_date = 0
-    for row in candidates:
-        row_category = str(row["category"])
-        image_date = str(row["image_taken_at"] or "").strip()
-        if not _image_date_matches_target(image_date, target_date):
-            skipped_date += 1
-            print(
-                f"[이미지 {row['id']}] 자동 다운로드 보류: 촬영일 메타데이터가 "
-                f"기준일 {target_date}와 일치하지 않음 ({image_date or '날짜 정보 없음'})"
-            )
-            continue
-        if per_category.get(row_category, 0) >= 3:
-            continue
-        per_category[row_category] = per_category.get(row_category, 0) + 1
-        selected_candidates.append(row)
-
-    collector = CommonsCollector(settings.commons_user_agent)
+    # Download only licensed images connected to a record that passed date triage.
+    # The image is topical/illustrative; its capture date is not assumed to be the event date.
     downloaded = 0
-    for image_row in selected_candidates:
-        image = dict(image_row)
-        try:
-            local_path = collector.download(image, settings.data_dir / "images")
-            db.conn.execute(
-                """UPDATE image_assets SET local_path=?, downloaded_at=CURRENT_TIMESTAMP,
-                   approved_for_use=1, review_note=? WHERE id=? AND license_allowed=1""",
-                (
-                    str(local_path),
-                    f"허용 라이선스 및 촬영일 메타데이터 날짜 {target_date} 확인 후 자동 준비. "
-                    "메타데이터만으로 실제 촬영일·사진 내용을 확정할 수 없으므로 최종 검수 필요.",
-                    image["id"],
-                ),
-            )
-            downloaded += 1
-        except Exception as exc:
-            print(f"[이미지 {image['id']}] 다운로드 보류: {exc}")
+    for category in categories:
+        usable_records = db.rows(
+            """SELECT id FROM records WHERE category=? AND (
+                (date_accuracy='EXACT' AND event_date=?) OR
+                (date_accuracy='PERIOD' AND period_start IS NOT NULL AND period_end IS NOT NULL
+                    AND period_start<=? AND period_end>=?) OR
+                (date_accuracy='YEAR_ONLY' AND (
+                    substr(event_date,1,4)=substr(?,1,4) OR substr(published_at,1,4)=substr(?,1,4)
+                ))
+            ) ORDER BY CASE date_accuracy WHEN 'EXACT' THEN 0 WHEN 'PERIOD' THEN 1 ELSE 2 END, id LIMIT 40""",
+            (category, target_date, target_date, target_date, target_date, target_date),
+        )
+        record_ids = [int(row["id"]) for row in usable_records]
+        if not record_ids:
+            continue
+        placeholders = ",".join("?" for _ in record_ids)
+        image_rows = db.rows(
+            f"""SELECT * FROM image_assets
+                WHERE category=? AND related_record_id IN ({placeholders})
+                  AND license_allowed=1 AND approved_for_use=0
+                ORDER BY id DESC LIMIT 3""",
+            (category, *record_ids),
+        )
+        collector = CommonsCollector(settings.commons_user_agent)
+        for image_row in image_rows:
+            image = dict(image_row)
+            try:
+                local_path = collector.download(image, settings.data_dir / "images")
+                db.conn.execute(
+                    """UPDATE image_assets SET local_path=?, downloaded_at=CURRENT_TIMESTAMP,
+                       approved_for_use=1, review_note=? WHERE id=? AND license_allowed=1
+                         AND related_record_id=?""",
+                    (
+                        str(local_path),
+                        "날짜 검증을 통과한 소재의 제목으로 검색한 주제 참고 이미지. "
+                        "촬영일은 미확인일 수 있으며 실제 사건 당일 사진이라고 표현하지 않고 LLM 이미지 검수 대상에 포함.",
+                        image["id"],
+                        image.get("related_record_id"),
+                    ),
+                )
+                downloaded += 1
+            except Exception as exc:
+                print(f"[이미지 {image['id']}] 주제 연결 이미지 다운로드 보류: {exc}")
     db.conn.commit()
     db.close()
 
     print(
         f"준비 결과: CSV 신규 {imported}개 / 날짜 합의 {verified}개 / 보류 {held}개 / "
-        f"이미지 다운로드 {downloaded}개 / 목표일 불일치 이미지 보류 {skipped_date}개"
+        f"주제 연결 이미지 다운로드 {downloaded}개"
     )
     generated = 0
     for category in categories:
@@ -562,17 +646,18 @@ def cmd_auto_create(args: argparse.Namespace) -> None:
                 print(f"[{category}] LLM 검수 보류. 카드 이미지는 생성하지 않았습니다.")
         except Exception as exc:
             print(f"[{category}] 처리 중 오류가 발생해 다음 분야로 넘어갑니다: {exc}")
-    total_sources = archive_count + searched_images + imported
+    total_sources = archive_count + text_count + imported
     if generated:
         print(f"자동 제작 결과: {generated}/{len(categories)}개 분야 카드뉴스 생성")
     else:
         print(
             "카드뉴스가 생성되지 않았습니다. "
-            f"수집 신규 {total_sources}개, 날짜 검수 합의 {verified}개, 보류 {held}개. "
-            "검색 결과가 없거나 날짜 근거가 부족하거나 LLM 검수를 통과하지 못했습니다."
+            f"날짜 자료 신규 {total_sources}개, 날짜 검수 합의 {verified}개, 보류 {held}개. "
+            "해당 날짜에 일치하는 연대기 기록이 없거나 날짜 근거가 부족할 수 있습니다."
         )
     if collection_failures:
-        print("수집에 실패한 소스가 있습니다. 위의 소스별 오류를 확인하세요.")
+        print("일부 자료 소스에 오류가 있습니다. 위의 소스별 오류를 확인하세요.")
+
 
 
 def cmd_collect(args: argparse.Namespace) -> None:
@@ -580,13 +665,24 @@ def cmd_collect(args: argparse.Namespace) -> None:
     category = normalize_category(args.category)
     year = int(target_date[:4])
     db, settings = _db()
-    print(f"자료 수집: {target_date} / {category} / {args.query}")
+    print(f"자료 수집: {target_date} / {category} / 사용자 키워드: {args.query}")
+
     successes = 0
     failures = 0
+    total_sources = 2 + (1 if internet_archive_enabled() else 0)
 
-    total_sources = 0
+    try:
+        wikipedia = WikipediaCollector(settings.commons_user_agent)
+        wiki_items = wikipedia.search(target_date, category, limit=args.limit)
+        inserted = sum(1 for item in wiki_items if db.insert_record(item))
+        successes += 1
+        print(f"[Wikipedia 연대기] 날짜 일치 후보 {len(wiki_items)}개 / 신규 저장 {inserted}개")
+    except Exception as exc:
+        failures += 1
+        wiki_items = []
+        print(f"[Wikipedia 연대기] 수집 실패: {type(exc).__name__}: {exc}")
+
     if internet_archive_enabled():
-        total_sources += 1
         try:
             archive = InternetArchiveCollector(settings.commons_user_agent)
             items = archive.search(args.query, year, args.limit, category)
@@ -599,14 +695,16 @@ def cmd_collect(args: argparse.Namespace) -> None:
     else:
         print("[Internet Archive] .env 설정으로 비활성화되어 검색을 건너뜁니다.")
 
-    total_sources += 1
+    # Manual Commons searches remain available, but these images are not attached
+    # to a card topic and therefore are not used by automatic draft generation.
     try:
         commons = CommonsCollector(settings.commons_user_agent)
         items = commons.search(args.query, args.image_limit, category)
         inserted = sum(1 for item in items if db.insert_image(item))
         allowed = sum(1 for item in items if item.get("license_allowed"))
         successes += 1
-        print(f"[Wikimedia Commons] 검색 {len(items)}개 / 신규 저장 {inserted}개 / 허용 라이선스 후보 {allowed}개")
+        print(f"[Wikimedia Commons] 수동 이미지 검색 {len(items)}개 / 신규 저장 {inserted}개 / 허용 라이선스 후보 {allowed}개")
+        print("참고: 수동 검색 이미지는 특정 날짜 자료와 자동 연결되지 않으므로 자동 카드뉴스에는 사용되지 않습니다.")
     except Exception as exc:
         failures += 1
         print(f"[Wikimedia Commons] 수집 실패: {type(exc).__name__}: {exc}")
@@ -712,7 +810,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         provenance.append({
             "slide_no": index,
             "evidence_records": [{k: r.get(k) for k in ["id", "title", "publisher", "source_name", "source_url", "published_at", "event_date", "date_accuracy", "verification_note", "verification_source_url"]} for r in cited],
-            "image": ({k: asset.get(k) for k in ["id", "title", "source_page_url", "artist", "license_short", "license_url", "image_taken_at", "image_date_status"]} if asset else None),
+            "image": ({k: asset.get(k) for k in ["id", "title", "source_page_url", "related_record_id", "artist", "license_short", "license_url", "image_taken_at", "image_date_status"]} if asset else None),
         })
     (out_dir / "sources.json").write_text(
         json.dumps({"target_date": row["target_date"], "category": row["category"], "slides": provenance}, ensure_ascii=False, indent=2),
